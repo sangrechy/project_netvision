@@ -25,8 +25,11 @@ try {
 
 // Map<ip, Device>
 const registry = new Map();
+// Map<ip, bytesInCurrentSecond>
+const rateAccumulator = new Map();
 
 let currentSubnet = "192.168.137.";
+let currentGatewayIp = "192.168.137.1";
 let isScanning = false;
 let listeners = {
   newDevice: [],
@@ -123,7 +126,7 @@ function resolveAllHostnameWays(ip, currentDevice) {
         return;
       }
 
-      exec(`host ${ip} 10.42.0.1 2>/dev/null | grep "domain name pointer" | awk '{print $NF}' | sed 's/\\.$//'`, { timeout: 1500 }, (hErr, hOut) => {
+      exec(`host ${ip} ${currentGatewayIp} 2>/dev/null | grep "domain name pointer" | awk '{print $NF}' | sed 's/\\.$//'`, { timeout: 1500 }, (hErr, hOut) => {
         if (!hErr && hOut && hOut.trim()) {
           updateDeviceHostname(ip, hOut.trim(), "DNS-Host");
         }
@@ -380,6 +383,9 @@ function recordTraffic(ip, bytes, direction, app = null) {
       dev.downloadPkts += 1;
     }
 
+    // Accumulate bytes for real-time per-second rate calculation
+    rateAccumulator.set(ip, (rateAccumulator.get(ip) || 0) + bytes);
+
     // Track per-app bandwidth for this specific user
     if (app && app.name) {
       if (!dev.apps) dev.apps = {};
@@ -399,6 +405,61 @@ function recordTraffic(ip, bytes, direction, app = null) {
   }
 }
 
+/**
+ * Seeds a device directly (used by mock generator so hostnames/MACs/vendors are preserved)
+ */
+function seedDevice(dev) {
+  if (!dev || !dev.ip) return;
+  const now = Date.now();
+  const existing = registry.get(dev.ip);
+  const merged = {
+    ip: dev.ip,
+    mac: normalizeMac(dev.mac) || dev.mac || "Unknown",
+    hostname: dev.hostname || existing?.hostname || null,
+    vendor: dev.vendor || existing?.vendor || "Unknown Vendor",
+    type: dev.type || existing?.type || "unknown",
+    icon: dev.icon || TYPE_ICONS[dev.type] || "📶",
+    name: dev.name || buildDeviceName(dev.hostname, dev.vendor, dev.type, dev.ip),
+    state: dev.state || "Active",
+    firstSeen: dev.firstSeen || existing?.firstSeen || now,
+    lastSeen: dev.lastSeen || now,
+    online: dev.online !== undefined ? dev.online : true,
+    uploadBytes: existing ? existing.uploadBytes : (dev.uploadBytes || 0),
+    downloadBytes: existing ? existing.downloadBytes : (dev.downloadBytes || 0),
+    uploadPkts: existing ? existing.uploadPkts : (dev.uploadPkts || 0),
+    downloadPkts: existing ? existing.downloadPkts : (dev.downloadPkts || 0),
+    rateBps: existing ? existing.rateBps : 0,
+    apps: existing?.apps || dev.apps || {}
+  };
+  registry.set(dev.ip, merged);
+  notifyListeners(existing ? "deviceUpdate" : "newDevice", merged);
+}
+
+/**
+ * Updates per-device bytes/sec rates (called every 1s)
+ */
+function tickRates() {
+  for (const [ip, dev] of registry.entries()) {
+    dev.rateBps = rateAccumulator.get(ip) || 0;
+  }
+  rateAccumulator.clear();
+}
+
+/**
+ * Resets traffic counters on all tracked devices (preserves device identity)
+ */
+function resetStats() {
+  rateAccumulator.clear();
+  for (const dev of registry.values()) {
+    dev.uploadBytes = 0;
+    dev.downloadBytes = 0;
+    dev.uploadPkts = 0;
+    dev.downloadPkts = 0;
+    dev.rateBps = 0;
+    dev.apps = {};
+  }
+}
+
 function notifyListeners(event, data) {
   if (listeners[event]) {
     for (const cb of listeners[event]) {
@@ -411,12 +472,18 @@ function init(hotspotConfig) {
   if (hotspotConfig && hotspotConfig.subnet) {
     currentSubnet = hotspotConfig.subnet;
   }
+  if (hotspotConfig && hotspotConfig.gatewayIp) {
+    currentGatewayIp = hotspotConfig.gatewayIp;
+  }
   scan();
   setInterval(scan, 5000);
 }
 
-function setSubnet(subnet) {
-  if (subnet) currentSubnet = subnet;
+function setSubnet(subnet, gatewayIp = null) {
+  if (subnet) {
+    currentSubnet = subnet;
+    currentGatewayIp = gatewayIp || `${subnet}1`;
+  }
 }
 
 function getAll() {
@@ -437,6 +504,9 @@ module.exports = {
   init,
   setSubnet,
   recordTraffic,
+  seedDevice,
+  tickRates,
+  resetStats,
   updateDeviceHostname,
   getAll,
   on,

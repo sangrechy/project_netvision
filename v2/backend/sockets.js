@@ -8,12 +8,13 @@ const path = require("path");
 const parser = require("./parser");
 const devices = require("./devices");
 const tshark = require("./tshark");
-const { getInterfaces } = require("./os-adapter");
+const { getInterfaces, getSubnetFromAddress } = require("./os-adapter");
 
 let ioInstance = null;
 let currentConfig = {
   iface: "auto",
   subnet: "192.168.137.",
+  gatewayIp: "192.168.137.1",
   platform: process.platform
 };
 
@@ -53,6 +54,41 @@ if (!fs.existsSync(RECORDINGS_DIR)) {
   fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
 }
 
+function getRecordingSnapshot() {
+  if (!activeRecording) return null;
+  return {
+    recording: true,
+    filename: activeRecording.filename,
+    format: activeRecording.format,
+    count: activeRecording.count,
+    startTime: activeRecording.startTime
+  };
+}
+
+function stopActiveRecording() {
+  if (!activeRecording) return null;
+  const rec = activeRecording;
+  activeRecording = null;
+
+  if (rec.format === "json") {
+    rec.stream.write("\n]");
+  }
+  rec.stream.end();
+  console.log(`[Recording] Stopped: ${rec.filename} (${rec.count} packets)`);
+
+  const payload = {
+    recording: false,
+    filename: rec.filename,
+    format: rec.format,
+    count: rec.count,
+    size: fs.existsSync(rec.filepath) ? fs.statSync(rec.filepath).size : 0
+  };
+  if (ioInstance) {
+    ioInstance.emit("recording_status", payload);
+  }
+  return payload;
+}
+
 function setupSockets(io, initialConfig) {
   ioInstance = io;
   currentConfig = { ...currentConfig, ...initialConfig };
@@ -80,13 +116,15 @@ function setupSockets(io, initialConfig) {
       status: tshark.getStatus(),
       stats,
       appStats: getSortedAppStats(),
-      devices: devices.getAll()
+      devices: devices.getAll(),
+      recording: getRecordingSnapshot()
     });
 
     socket.on("toggle_capture", (data) => {
       const running = data?.start ?? !tshark.getStatus().running;
       if (running) {
-        startCapture(currentConfig.iface, currentConfig.subnet, data?.forceMock || false);
+        const useMock = data?.forceMock !== undefined ? data.forceMock : (tshark.getStatus().mode === "mock");
+        startCapture(currentConfig.iface, currentConfig.subnet, useMock);
       } else {
         tshark.stop();
         io.emit("status_change", tshark.getStatus());
@@ -95,19 +133,34 @@ function setupSockets(io, initialConfig) {
 
     socket.on("change_interface", (data) => {
       if (data && data.iface) {
+        const ifaces = getInterfaces();
+        const match = ifaces.find(i => i.name === data.iface);
         currentConfig.iface = data.iface;
-        console.log(`[Socket] Switching interface to: ${data.iface}`);
-        startCapture(currentConfig.iface, currentConfig.subnet);
+        if (match && match.address) {
+          currentConfig.subnet = getSubnetFromAddress(match.address);
+          currentConfig.gatewayIp = match.address;
+        }
+        console.log(`[Socket] Switching interface to: ${data.iface} (subnet: ${currentConfig.subnet}, gateway: ${currentConfig.gatewayIp})`);
+        const wasMock = tshark.getStatus().mode === "mock";
+        startCapture(currentConfig.iface, currentConfig.subnet, wasMock);
         io.emit("config_change", currentConfig);
       }
     });
 
     socket.on("change_subnet", (data) => {
       if (data && data.subnet) {
-        currentConfig.subnet = data.subnet;
-        parser.setSubnet(data.subnet);
-        devices.setSubnet(data.subnet);
-        io.emit("config_change", currentConfig);
+        let normalized = String(data.subnet).trim().replace(/\*+$/, "");
+        if (normalized && !normalized.endsWith(".")) {
+          normalized += ".";
+        }
+        if (normalized) {
+          currentConfig.subnet = normalized;
+          currentConfig.gatewayIp = `${normalized}1`;
+          parser.setSubnet(normalized);
+          devices.setSubnet(normalized, currentConfig.gatewayIp);
+          devices.scan();
+          io.emit("config_change", currentConfig);
+        }
       }
     });
 
@@ -117,6 +170,9 @@ function setupSockets(io, initialConfig) {
     });
 
     socket.on("start_recording", (data) => {
+      if (activeRecording) {
+        stopActiveRecording();
+      }
       const format = data?.format === "csv" ? "csv" : "json";
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
       const filename = `capture_${timestamp}.${format}`;
@@ -139,12 +195,7 @@ function setupSockets(io, initialConfig) {
           startTime: Date.now()
         };
 
-        io.emit("recording_status", {
-          recording: true,
-          filename,
-          format,
-          count: 0
-        });
+        io.emit("recording_status", getRecordingSnapshot());
         console.log(`[Recording] Started: ${filename}`);
       } catch (err) {
         socket.emit("error", { message: `Failed to start recording: ${err.message}` });
@@ -152,21 +203,7 @@ function setupSockets(io, initialConfig) {
     });
 
     socket.on("stop_recording", () => {
-      if (activeRecording) {
-        if (activeRecording.format === "json") {
-          activeRecording.stream.write("\n]");
-        }
-        activeRecording.stream.end();
-        console.log(`[Recording] Stopped: ${activeRecording.filename} (${activeRecording.count} packets)`);
-
-        io.emit("recording_status", {
-          recording: false,
-          filename: activeRecording.filename,
-          count: activeRecording.count,
-          size: fs.existsSync(activeRecording.filepath) ? fs.statSync(activeRecording.filepath).size : 0
-        });
-        activeRecording = null;
-      }
+      stopActiveRecording();
     });
 
     socket.on("clear_stats", () => {
@@ -175,8 +212,10 @@ function setupSockets(io, initialConfig) {
       stats.downloadBytes = 0;
       Object.keys(stats.protocols).forEach(k => stats.protocols[k] = 0);
       appRegistry.clear();
+      devices.resetStats();
       io.emit("stats", stats);
       io.emit("app_stats", []);
+      io.emit("devices", devices.getAll());
     });
 
     socket.on("disconnect", () => {
@@ -192,17 +231,22 @@ function setupSockets(io, initialConfig) {
     }
   }, 80);
 
-  // Rate calculation, device updates, and app-group stats broadcast every 1s
+  // Rate calculation, device updates, app-group stats, and recording count broadcast every 1s
   setInterval(() => {
     stats.packetsPerSec = ratePktCount;
     stats.bytesPerSec = rateByteCount;
     ratePktCount = 0;
     rateByteCount = 0;
 
+    devices.tickRates();
+
     if (ioInstance) {
       ioInstance.emit("stats", stats);
       ioInstance.emit("devices", devices.getAll());
       ioInstance.emit("app_stats", getSortedAppStats());
+      if (activeRecording) {
+        ioInstance.emit("recording_status", getRecordingSnapshot());
+      }
     }
   }, 1000);
 }
@@ -292,10 +336,10 @@ function writeToRecording(pkt) {
   activeRecording.count += 1;
 
   if (activeRecording.format === "csv") {
-    const safeDomain = (pkt.domain || "").replace(/,/g, ";");
-    const safeApp = (pkt.app?.name || "").replace(/,/g, ";");
-    const safeInfo = (pkt.info || "").replace(/,/g, ";");
-    const line = `${pkt.timestamp},${pkt.length},${pkt.srcIp},${pkt.srcPort || ""},${pkt.dstIp},${pkt.dstPort || ""},${pkt.protocol},${safeApp},${safeDomain},${pkt.direction},${pkt.clientIp || ""},"${safeInfo}"\n`;
+    const safeDomain = (pkt.domain || "").replace(/,/g, ";").replace(/"/g, '""');
+    const safeApp = (pkt.app?.name || "").replace(/,/g, ";").replace(/"/g, '""');
+    const safeInfo = (pkt.info || "").replace(/,/g, ";").replace(/"/g, '""');
+    const line = `${pkt.timestamp},${pkt.length},${pkt.srcIp},${pkt.srcPort || ""},${pkt.dstIp},${pkt.dstPort || ""},${pkt.protocol},"${safeApp}","${safeDomain}",${pkt.direction},${pkt.clientIp || ""},"${safeInfo}"\n`;
     activeRecording.stream.write(line);
   } else {
     const prefix = activeRecording.count === 1 ? "" : ",\n";
@@ -305,7 +349,7 @@ function writeToRecording(pkt) {
 
 function startCapture(iface, subnet, forceMock = false) {
   parser.setSubnet(subnet);
-  devices.setSubnet(subnet);
+  devices.setSubnet(subnet, currentConfig.gatewayIp);
 
   tshark.start({
     iface,
@@ -315,7 +359,12 @@ function startCapture(iface, subnet, forceMock = false) {
       handleIncomingPacket(raw, isRawString);
     },
     onDeviceSeed: (dev) => {
-      devices.recordTraffic(dev.ip, dev.uploadBytes + dev.downloadBytes, "download");
+      devices.seedDevice(dev);
+    },
+    onStatusChange: (status) => {
+      if (ioInstance) {
+        ioInstance.emit("status_change", status);
+      }
     }
   });
 
@@ -327,5 +376,7 @@ function startCapture(iface, subnet, forceMock = false) {
 module.exports = {
   setupSockets,
   startCapture,
+  stopActiveRecording,
+  getConfig: () => currentConfig,
   getStats: () => stats
 };

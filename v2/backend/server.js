@@ -14,7 +14,7 @@ const fs = require("fs");
 const { isWin, isLinux, autoDetectHotspot, getInterfaces } = require("./os-adapter");
 const devices = require("./devices");
 const tshark = require("./tshark");
-const { setupSockets, startCapture } = require("./sockets");
+const { setupSockets, startCapture, stopActiveRecording, getConfig } = require("./sockets");
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001;
@@ -56,14 +56,17 @@ app.get("/api/health", (req, res) => {
     status: "ok",
     version: "2.0.0",
     platform: process.platform,
+    uptimeSec: Math.floor(process.uptime()),
     tsharkStatus: tshark.getStatus()
   });
 });
 
 app.get("/api/interfaces", (req, res) => {
+  const cfg = getConfig();
   res.json({
-    currentIface: HOTSPOT_IFACE,
-    currentSubnet: HOTSPOT_SUBNET,
+    currentIface: cfg.iface,
+    currentSubnet: cfg.subnet,
+    currentGatewayIp: cfg.gatewayIp,
     interfaces: getInterfaces()
   });
 });
@@ -71,20 +74,51 @@ app.get("/api/interfaces", (req, res) => {
 app.get("/api/recordings", (req, res) => {
   try {
     if (!fs.existsSync(recordingsDir)) return res.json([]);
-    const files = fs.readdirSync(recordingsDir).map(file => {
-      const stats = fs.statSync(path.join(recordingsDir, file));
-      return {
-        name: file,
-        size: stats.size,
-        createdAt: stats.birthtime,
-        url: `/recordings/${file}`
-      };
-    });
-    res.json(files.sort((a, b) => b.createdAt - a.createdAt));
+    const files = fs.readdirSync(recordingsDir)
+      .filter(file => file.endsWith(".json") || file.endsWith(".csv"))
+      .map(file => {
+        const stats = fs.statSync(path.join(recordingsDir, file));
+        return {
+          name: file,
+          size: stats.size,
+          createdAt: stats.mtime,
+          url: `/recordings/${encodeURIComponent(file)}`
+        };
+      });
+    res.json(files.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
+
+app.delete("/api/recordings/:filename", (req, res) => {
+  try {
+    const safeName = path.basename(req.params.filename || "");
+    if (!safeName || (!safeName.endsWith(".json") && !safeName.endsWith(".csv"))) {
+      return res.status(400).json({ error: "Invalid recording filename" });
+    }
+    const targetPath = path.join(recordingsDir, safeName);
+    if (!fs.existsSync(targetPath)) {
+      return res.status(404).json({ error: "Recording not found" });
+    }
+    fs.unlinkSync(targetPath);
+    res.json({ deleted: safeName });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Serve built frontend in production if dist/ exists
+const frontendDistDir = path.join(__dirname, "..", "frontend", "dist");
+if (fs.existsSync(frontendDistDir)) {
+  app.use(express.static(frontendDistDir));
+  app.get("*", (req, res, next) => {
+    if (req.path.startsWith("/api/") || req.path.startsWith("/recordings/") || req.path.startsWith("/socket.io/")) {
+      return next();
+    }
+    res.sendFile(path.join(frontendDistDir, "index.html"));
+  });
+}
 
 const io = new Server(server, {
   cors: {
@@ -116,13 +150,12 @@ server.listen(PORT, () => {
 });
 
 // Graceful shutdown
-process.on("SIGINT", () => {
+function shutdown() {
   console.log("\n[Server] Shutting down NetVision V2 gracefully...");
+  stopActiveRecording();
   tshark.stop();
   process.exit(0);
-});
+}
 
-process.on("SIGTERM", () => {
-  tshark.stop();
-  process.exit(0);
-});
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

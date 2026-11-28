@@ -77,7 +77,12 @@ export default function RadialStatsDial({ stats, devices = [], onSelectDevice, s
     totalVolume = 1;
   }
 
-  const activeItem = items[selectedIdx % items.length] || items[0];
+  const syncedIdx =
+    viewMode === 'devices' && selectedDeviceIp
+      ? items.findIndex((it) => it.id === selectedDeviceIp)
+      : -1;
+  const resolvedIdx = syncedIdx >= 0 ? syncedIdx : selectedIdx % items.length;
+  const activeItem = items[resolvedIdx] || items[0];
   const activePct = totalVolume > 0 ? Math.round((activeItem.volume / totalVolume) * 100) : 0;
 
   // Build SVG Donut arc paths
@@ -87,11 +92,12 @@ export default function RadialStatsDial({ stats, devices = [], onSelectDevice, s
   const cy = 100;
   const strokeWidth = 24;
 
-  const arcs = items.slice(0, 7).map((item) => {
+  const arcs = items.slice(0, 7).map((item, idx) => {
     const fraction = totalVolume > 0 ? (item.volume / totalVolume) : (1 / items.length);
     const angle = fraction * 360;
+    const isFullCircle = angle >= 359.5;
     const startAngle = cumulativeAngle;
-    const endAngle = cumulativeAngle + Math.max(1.5, angle);
+    const endAngle = cumulativeAngle + Math.min(359.4, Math.max(1.5, angle));
     cumulativeAngle += angle;
 
     const startRad = (startAngle - 90) * (Math.PI / 180);
@@ -102,13 +108,15 @@ export default function RadialStatsDial({ stats, devices = [], onSelectDevice, s
     const x2 = cx + radius * Math.cos(endRad);
     const y2 = cy + radius * Math.sin(endRad);
 
-    const largeArc = angle > 180 ? 1 : 0;
-    const isSelected = item.id === activeItem.id || (viewMode === 'devices' && selectedDeviceIp === item.id);
+    const largeArc = endAngle - startAngle > 180 ? 1 : 0;
+    const isSelected = item.id === activeItem.id;
 
     return {
       id: item.id,
+      idx,
       name: item.name,
       color: item.color,
+      isFullCircle,
       path: `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2}`,
       isSelected,
       pct: Math.round(fraction * 100),
@@ -116,12 +124,16 @@ export default function RadialStatsDial({ stats, devices = [], onSelectDevice, s
     };
   });
 
-  const handleDialClick = () => {
-    const nextIdx = (selectedIdx + 1) % items.length;
-    setSelectedIdx(nextIdx);
+  const handleSelectArc = (idx, item) => {
+    setSelectedIdx(idx);
     if (viewMode === 'devices' && onSelectDevice) {
-      onSelectDevice(items[nextIdx].id === 'none' ? null : items[nextIdx].id);
+      onSelectDevice(item.id === 'none' ? null : item.id);
     }
+  };
+
+  const handleDialClick = () => {
+    const nextIdx = (resolvedIdx + 1) % items.length;
+    handleSelectArc(nextIdx, items[nextIdx]);
   };
 
   return (
@@ -163,18 +175,33 @@ export default function RadialStatsDial({ stats, devices = [], onSelectDevice, s
         <div className="absolute inset-4 rounded-full shadow-neu-inset dark:shadow-neu-dark-inset pointer-events-none border border-slate-300/30 dark:border-slate-800" />
 
         {/* SVG Circular Donut Chart */}
-        <svg className="w-48 h-48 sm:w-56 sm:h-56 transform -rotate-90 pointer-events-none" viewBox="0 0 200 200">
-          {arcs.map((arc) => (
-            <path
-              key={arc.id}
-              d={arc.path}
-              fill="none"
-              stroke={arc.isSelected ? arc.color : `${arc.color}55`}
-              strokeWidth={arc.isSelected ? strokeWidth + 4 : strokeWidth}
-              strokeLinecap="round"
-              className="transition-all duration-300"
-            />
-          ))}
+        <svg className="w-48 h-48 sm:w-56 sm:h-56" viewBox="0 0 200 200">
+          {arcs.map((arc) =>
+            arc.isFullCircle ? (
+              <circle
+                key={arc.id}
+                cx={cx}
+                cy={cy}
+                r={radius}
+                fill="none"
+                stroke={arc.isSelected ? arc.color : `${arc.color}55`}
+                strokeWidth={arc.isSelected ? strokeWidth + 4 : strokeWidth}
+                onClick={() => handleSelectArc(arc.idx, arc.item)}
+                className="transition-all duration-300 cursor-pointer"
+              />
+            ) : (
+              <path
+                key={arc.id}
+                d={arc.path}
+                fill="none"
+                stroke={arc.isSelected ? arc.color : `${arc.color}55`}
+                strokeWidth={arc.isSelected ? strokeWidth + 4 : strokeWidth}
+                strokeLinecap="round"
+                onClick={() => handleSelectArc(arc.idx, arc.item)}
+                className="transition-all duration-300 cursor-pointer"
+              />
+            )
+          )}
         </svg>
 
         {/* Highlighted Percentage Bubble */}

@@ -206,7 +206,13 @@ export default function DeviceList({ devices, selectedDeviceIp, onSelectDevice }
                 {/* Bottom Traffic Stats & Recessed Bar */}
                 <div className="mt-2">
                   <div className="flex items-center justify-between text-[11px] mb-1">
-                    <span className="text-slate-400">Total Usage</span>
+                    <span className="text-slate-400">
+                      {dev.rateBps > 0 ? (
+                        <span className="font-mono text-emerald-500 font-semibold">{formatBytes(dev.rateBps)}/s</span>
+                      ) : (
+                        'Total Usage'
+                      )}
+                    </span>
                     <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
                       {formatBytes(totalDevBytes)}
                     </span>

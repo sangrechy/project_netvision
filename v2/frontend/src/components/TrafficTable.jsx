@@ -3,7 +3,9 @@ import React, { useState } from 'react';
 export default function TrafficTable({
   packets,
   selectedDeviceIp,
-  onClearDeviceFilter
+  onClearDeviceFilter,
+  selectedApp,
+  onClearAppFilter
 }) {
   const [selectedProto, setSelectedProto] = useState('ALL');
   const [selectedDirection, setSelectedDirection] = useState('ALL');
@@ -13,17 +15,25 @@ export default function TrafficTable({
   const protocols = ['ALL', 'TLS', 'DNS', 'QUIC', 'HTTP', 'TCP', 'UDP'];
 
   const filteredPackets = packets.filter((pkt) => {
-    if (selectedProto !== 'ALL' && pkt.protocol !== selectedProto) return false;
+    if (selectedProto !== 'ALL') {
+      if (selectedProto === 'HTTP') {
+        if (pkt.protocol !== 'HTTP' && pkt.protocol !== 'HTTP2') return false;
+      } else if (pkt.protocol !== selectedProto) {
+        return false;
+      }
+    }
     if (selectedDirection !== 'ALL' && pkt.direction !== selectedDirection) return false;
     if (selectedDeviceIp && pkt.clientIp !== selectedDeviceIp) return false;
+    if (selectedApp && pkt.app?.name !== selectedApp) return false;
 
     if (search) {
       const q = search.toLowerCase();
       const matchDomain = pkt.domain && pkt.domain.toLowerCase().includes(q);
+      const matchApp = pkt.app?.name && pkt.app.name.toLowerCase().includes(q);
       const matchSrc = pkt.srcIp && pkt.srcIp.includes(q);
       const matchDst = pkt.dstIp && pkt.dstIp.includes(q);
       const matchInfo = pkt.info && pkt.info.toLowerCase().includes(q);
-      if (!matchDomain && !matchSrc && !matchDst && !matchInfo) return false;
+      if (!matchDomain && !matchApp && !matchSrc && !matchDst && !matchInfo) return false;
     }
     return true;
   });
@@ -85,7 +95,7 @@ export default function TrafficTable({
           <div className="relative w-48 sm:w-56">
             <input
               type="text"
-              placeholder="Search domain / IP..."
+              placeholder="Search app, domain, IP..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full px-3 py-1.5 rounded-xl text-xs bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-inset-sm dark:shadow-neu-dark-inset-sm border border-slate-300/40 dark:border-slate-800 text-slate-700 dark:text-slate-200 placeholder-slate-400 focus:outline-none"
@@ -102,16 +112,31 @@ export default function TrafficTable({
         </div>
       </div>
 
-      {/* Active Device Filter Banner */}
-      {selectedDeviceIp && (
-        <div className="flex items-center justify-between px-4 py-2 rounded-2xl bg-neu-accent-orange/10 border border-neu-accent-orange/30 text-xs text-neu-accent-orange font-bold">
-          <span>Filtering traffic for device: <span className="font-mono">{selectedDeviceIp}</span></span>
-          <button
-            onClick={onClearDeviceFilter}
-            className="px-2 py-0.5 rounded-lg bg-neu-accent-orange text-white text-[10px] hover:bg-orange-600 active-press"
-          >
-            Clear Filter
-          </button>
+      {/* Active Filter Banners */}
+      {(selectedDeviceIp || selectedApp) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedDeviceIp && (
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-2xl bg-neu-accent-orange/10 border border-neu-accent-orange/30 text-xs text-neu-accent-orange font-bold">
+              <span>Device: <span className="font-mono">{selectedDeviceIp}</span></span>
+              <button
+                onClick={onClearDeviceFilter}
+                className="px-2 py-0.5 rounded-lg bg-neu-accent-orange text-white text-[10px] hover:bg-orange-600 active-press"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          {selectedApp && (
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-600 dark:text-cyan-400 font-bold">
+              <span>App: {selectedApp}</span>
+              <button
+                onClick={onClearAppFilter}
+                className="px-2 py-0.5 rounded-lg bg-cyan-500 text-white text-[10px] hover:bg-cyan-600 active-press"
+              >
+                ✕
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -172,8 +197,9 @@ export default function TrafficTable({
                         </span>
                       </td>
 
-                      {/* Domain */}
-                      <td className="py-2 px-4 font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[200px]" title={pkt.domain}>
+                      {/* Domain & App */}
+                      <td className="py-2 px-4 font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[220px]" title={`${pkt.app?.name ? pkt.app.name + ' • ' : ''}${pkt.domain || pkt.dstIp}`}>
+                        {pkt.app?.icon && <span className="mr-1.5">{pkt.app.icon}</span>}
                         {pkt.domain || pkt.dstIp}
                       </td>
 
@@ -202,8 +228,14 @@ export default function TrafficTable({
 
       {/* Packet Inspector Drawer Modal */}
       {inspectedPacket && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
-          <div className="w-full max-w-lg p-6 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 flex flex-col gap-4 animate-scale-in">
+        <div
+          onClick={() => setInspectedPacket(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg p-6 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 flex flex-col gap-4 animate-scale-in"
+          >
             <div className="flex items-center justify-between border-b border-slate-300/40 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <span className={`px-2 py-0.5 rounded-md text-xs font-bold border ${getProtoBadge(inspectedPacket.protocol)}`}>
@@ -232,6 +264,14 @@ export default function TrafficTable({
                   {inspectedPacket.direction.toUpperCase()}
                 </span>
               </div>
+              {inspectedPacket.app?.name && (
+                <div className="flex justify-between p-2 rounded-xl bg-black/5 dark:bg-white/5">
+                  <span className="text-slate-400">Application:</span>
+                  <span className="font-sans font-bold text-slate-800 dark:text-slate-100">
+                    {inspectedPacket.app.icon} {inspectedPacket.app.name} ({inspectedPacket.app.category})
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between p-2 rounded-xl bg-black/5 dark:bg-white/5">
                 <span className="text-slate-400">Source:</span>
                 <span>{inspectedPacket.srcIp}:{inspectedPacket.srcPort || '—'}</span>
@@ -242,7 +282,7 @@ export default function TrafficTable({
               </div>
               <div className="flex justify-between p-2 rounded-xl bg-black/5 dark:bg-white/5">
                 <span className="text-slate-400">Resolved Domain:</span>
-                <span className="text-neu-accent-orange font-bold">{inspectedPacket.domain || 'None'}</span>
+                <span className="text-neu-accent-orange font-bold truncate max-w-[260px]">{inspectedPacket.domain || 'None'}</span>
               </div>
               <div className="flex justify-between p-2 rounded-xl bg-black/5 dark:bg-white/5">
                 <span className="text-slate-400">Length:</span>

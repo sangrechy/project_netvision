@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import socket from '../socket';
 
 export default function Header({
   theme,
   setTheme,
+  connected,
   status,
   config,
   interfaces,
@@ -12,6 +13,15 @@ export default function Header({
 }) {
   const [timeStr, setTimeStr] = useState('');
   const [showIfaceDropdown, setShowIfaceDropdown] = useState(false);
+  const [showSubnetEditor, setShowSubnetEditor] = useState(false);
+  const [subnetDraft, setSubnetDraft] = useState(config.subnet || '');
+
+  const ifaceRef = useRef(null);
+  const subnetRef = useRef(null);
+
+  useEffect(() => {
+    setSubnetDraft(config.subnet || '');
+  }, [config.subnet]);
 
   useEffect(() => {
     const updateTime = () => {
@@ -21,6 +31,19 @@ export default function Header({
     updateTime();
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (ifaceRef.current && !ifaceRef.current.contains(e.target)) {
+        setShowIfaceDropdown(false);
+      }
+      if (subnetRef.current && !subnetRef.current.contains(e.target)) {
+        setShowSubnetEditor(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   const isCapturing = status?.running ?? false;
@@ -39,8 +62,17 @@ export default function Header({
     setShowIfaceDropdown(false);
   };
 
+  const handleSaveSubnet = (e) => {
+    e.preventDefault();
+    const cleaned = subnetDraft.trim();
+    if (cleaned) {
+      socket.emit('change_subnet', { subnet: cleaned });
+      setShowSubnetEditor(false);
+    }
+  };
+
   return (
-    <header className="w-full flex flex-col lg:flex-row items-center justify-between gap-4 py-4 px-6 mb-6 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-flat dark:shadow-neu-dark-flat border border-white/60 dark:border-white/5 transition-all">
+    <header className="w-full flex flex-col lg:flex-row items-center justify-between gap-4 py-4 px-6 mb-2 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-flat dark:shadow-neu-dark-flat border border-white/60 dark:border-white/5 transition-all">
       {/* Brand & Status */}
       <div className="flex items-center gap-4">
         <div className="w-12 h-12 rounded-2xl flex items-center justify-center bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm text-neu-accent-orange text-2xl font-bold">
@@ -51,10 +83,20 @@ export default function Header({
             <h1 className="text-xl font-extrabold tracking-tight text-slate-800 dark:text-slate-100">
               NETVISION <span className="text-neu-accent-orange text-sm font-black px-2 py-0.5 rounded-full bg-neu-accent-orange/10 border border-neu-accent-orange/20">V2</span>
             </h1>
-            <span className={`w-2.5 h-2.5 rounded-full ${isCapturing ? 'bg-emerald-500 animate-ping' : 'bg-amber-500'}`} />
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                !connected
+                  ? 'bg-rose-500'
+                  : isCapturing
+                  ? 'bg-emerald-500 animate-ping'
+                  : 'bg-amber-500'
+              }`}
+              title={!connected ? 'Backend disconnected' : isCapturing ? 'Capture active' : 'Capture paused'}
+            />
           </div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Passive Hotspot Traffic Intelligence • {config.platform === 'win32' ? 'Windows' : 'Linux'}
+            {!connected && <span className="ml-2 text-rose-500 font-bold">• Reconnecting...</span>}
           </p>
         </div>
       </div>
@@ -62,7 +104,7 @@ export default function Header({
       {/* Center Controls: Interface & Subnet */}
       <div className="flex flex-wrap items-center justify-center gap-3">
         {/* Interface Picker */}
-        <div className="relative">
+        <div className="relative" ref={ifaceRef}>
           <button
             onClick={() => setShowIfaceDropdown(!showIfaceDropdown)}
             className="flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm hover:text-neu-accent-orange active-press border border-white/40 dark:border-white/5"
@@ -74,34 +116,83 @@ export default function Header({
           </button>
 
           {showIfaceDropdown && (
-            <div className="absolute top-full left-0 mt-2 w-56 p-2 rounded-2xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 z-50">
+            <div className="absolute top-full left-0 mt-2 w-60 p-2 rounded-2xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 z-50 animate-scale-in">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 py-1 mb-1">
                 Network Adapters
               </div>
               <div className="max-h-48 overflow-y-auto space-y-1">
-                {interfaces.map((iface) => (
-                  <button
-                    key={iface.name}
-                    onClick={() => handleSelectIface(iface.name)}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex flex-col transition-all ${
-                      config.iface === iface.name
-                        ? 'bg-neu-accent-orange text-white font-semibold'
-                        : 'hover:bg-slate-200/50 dark:hover:bg-slate-700/50 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <span className="font-medium truncate">{iface.name}</span>
-                    <span className="text-[10px] opacity-75 font-mono">{iface.address}</span>
-                  </button>
-                ))}
+                {interfaces.length === 0 ? (
+                  <div className="px-2.5 py-2 text-xs text-slate-400">No active IPv4 adapters</div>
+                ) : (
+                  interfaces.map((iface) => (
+                    <button
+                      key={`${iface.name}-${iface.address}`}
+                      onClick={() => handleSelectIface(iface.name)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-xl text-xs flex flex-col transition-all ${
+                        config.iface === iface.name
+                          ? 'bg-neu-accent-orange text-white font-semibold'
+                          : 'hover:bg-slate-200/50 dark:hover:bg-slate-700/50 text-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium truncate">{iface.name}</span>
+                        {iface.isHotspotCandidate && (
+                          <span className="text-[9px] uppercase font-bold px-1.5 py-0.2 rounded bg-black/15">Hotspot</span>
+                        )}
+                      </div>
+                      <span className="text-[10px] opacity-75 font-mono">{iface.address}</span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           )}
         </div>
 
-        {/* Subnet Pill */}
-        <div className="px-3.5 py-2 rounded-2xl text-xs font-mono bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm border border-white/40 dark:border-white/5 text-slate-600 dark:text-slate-300">
-          <span className="text-slate-400 font-sans text-[11px] mr-1">Subnet:</span>
-          {config.subnet}*
+        {/* Editable Subnet Pill */}
+        <div className="relative" ref={subnetRef}>
+          <button
+            onClick={() => setShowSubnetEditor(!showSubnetEditor)}
+            className="px-3.5 py-2 rounded-2xl text-xs font-mono bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm border border-white/40 dark:border-white/5 text-slate-600 dark:text-slate-300 hover:text-neu-accent-orange active-press"
+            title="Click to customize hotspot subnet prefix"
+          >
+            <span className="text-slate-400 font-sans text-[11px] mr-1">Subnet:</span>
+            {config.subnet}*
+          </button>
+
+          {showSubnetEditor && (
+            <form
+              onSubmit={handleSaveSubnet}
+              className="absolute top-full left-0 mt-2 w-60 p-3 rounded-2xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 z-50 flex flex-col gap-2 animate-scale-in"
+            >
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Hotspot Subnet Prefix
+              </label>
+              <input
+                type="text"
+                value={subnetDraft}
+                onChange={(e) => setSubnetDraft(e.target.value)}
+                placeholder="e.g. 10.42.0. or 192.168.137."
+                className="w-full px-2.5 py-1.5 rounded-xl text-xs font-mono bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-inset-sm dark:shadow-neu-dark-inset-sm border border-slate-300/40 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none"
+                autoFocus
+              />
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowSubnetEditor(false)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-400 hover:text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-3 py-1 rounded-lg text-[11px] font-bold bg-neu-accent-orange text-white active-press"
+                >
+                  Apply
+                </button>
+              </div>
+            </form>
+          )}
         </div>
 
         {/* Mock Mode Pill Button */}
@@ -112,7 +203,7 @@ export default function Header({
               ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 shadow-neu-inset-sm dark:shadow-neu-dark-inset-sm'
               : 'bg-neu-light-surface dark:bg-neu-dark-surface text-slate-600 dark:text-slate-300 shadow-neu-sm dark:shadow-neu-dark-sm border-white/40 dark:border-white/5'
           }`}
-          title="Toggle between live Tshark capture and simulated test stream"
+          title={status?.lastError || 'Toggle between live Tshark capture and simulated test stream'}
         >
           {isMock ? '✦ Simulated Mock' : '⚡ Tshark Live'}
         </button>
@@ -126,14 +217,14 @@ export default function Header({
               : 'bg-neu-light-surface dark:bg-neu-dark-surface text-slate-700 dark:text-slate-300 shadow-neu-sm dark:shadow-neu-dark-sm border-white/40 dark:border-white/5 hover:text-rose-500'
           }`}
         >
-          <span className="w-2 h-2 rounded-full bg-rose-500" />
+          <span className={`w-2 h-2 rounded-full ${recording?.recording ? 'bg-white' : 'bg-rose-500'}`} />
           <span>{recording?.recording ? `REC (${recording.count})` : 'Record'}</span>
         </button>
       </div>
 
       {/* Right Controls: Tactile Rocker Switch, Theme Toggle & Clock */}
       <div className="flex items-center gap-4">
-        {/* Tactile Capture Rocker Switch (Modeled after reference mockup) */}
+        {/* Tactile Capture Rocker Switch */}
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
             {isCapturing ? 'Active' : 'Paused'}

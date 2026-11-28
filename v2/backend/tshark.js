@@ -14,8 +14,10 @@ let tsharkProcess = null;
 let currentMode = "idle"; // "tshark" | "mock" | "idle"
 let currentIface = null;
 let currentSubnet = "192.168.137.";
+let lastError = null;
 let onPacketCallback = null;
 let onDeviceSeedCallback = null;
+let onStatusChangeCallback = null;
 
 function findTsharkPath() {
   if (process.env.TSHARK_PATH && fs.existsSync(process.env.TSHARK_PATH)) {
@@ -50,22 +52,36 @@ function findTsharkPath() {
   return null;
 }
 
-function start({ iface, subnet, onPacket, onDeviceSeed, forceMock = false }) {
+function emitStatusChange() {
+  if (onStatusChangeCallback) {
+    try {
+      onStatusChangeCallback(getStatus());
+    } catch (_) {}
+  }
+}
+
+function start({ iface, subnet, onPacket, onDeviceSeed, onStatusChange, forceMock = false }) {
   stop();
 
   currentIface = iface;
   currentSubnet = subnet;
+  lastError = null;
   onPacketCallback = onPacket;
   onDeviceSeedCallback = onDeviceSeed;
+  onStatusChangeCallback = onStatusChange || null;
 
   const tsharkBin = findTsharkPath();
 
   if (forceMock || !tsharkBin) {
     currentMode = "mock";
+    if (!tsharkBin && !forceMock) {
+      lastError = "tshark binary not found — running in simulated mock mode";
+    }
     console.log(`[Tshark] ${forceMock ? "Mock mode requested" : "tshark binary not found"}. Starting mock packet generator...`);
     mockGenerator.startMockStream(subnet, (pkt) => {
       if (onPacketCallback) onPacketCallback(pkt, false);
     }, onDeviceSeedCallback);
+    emitStatusChange();
     return { mode: "mock", binary: null, iface };
   }
 
@@ -100,19 +116,23 @@ function start({ iface, subnet, onPacket, onDeviceSeed, forceMock = false }) {
     "-e", "quic.handshake.extensions_server_name",
     "-e", "http.host",
     "-e", "http.request.uri",
-    "-e", "http.request.method"
+    "-e", "http.request.method",
+    "-e", "dhcp.option.hostname"
   ];
 
+  const startedAt = Date.now();
+  let stderrBuf = "";
+
   try {
-    tsharkProcess = spawn(tsharkBin, args, {
+    const proc = spawn(tsharkBin, args, {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
     });
-
+    tsharkProcess = proc;
     currentMode = "tshark";
 
     const rl = readline.createInterface({
-      input: tsharkProcess.stdout,
+      input: proc.stdout,
       terminal: false
     });
 
@@ -123,28 +143,46 @@ function start({ iface, subnet, onPacket, onDeviceSeed, forceMock = false }) {
       }
     });
 
-    tsharkProcess.stderr.on("data", (chunk) => {
+    proc.stderr.on("data", (chunk) => {
       const msg = chunk.toString();
-      // tshark prints capture info to stderr, only log unexpected errors
-      if (msg.toLowerCase().includes("error") || msg.toLowerCase().includes("permission denied")) {
+      stderrBuf += msg;
+      if (msg.toLowerCase().includes("error") || msg.toLowerCase().includes("permission denied") || msg.toLowerCase().includes("doesn't have permission")) {
         console.warn(`[Tshark Stderr]: ${msg.trim()}`);
       }
     });
 
-    tsharkProcess.on("error", (err) => {
+    proc.on("error", (err) => {
+      if (tsharkProcess !== proc) return;
+      lastError = `tshark failed to start (${err.message}) — falling back to mock mode`;
       console.error(`[Tshark Error]: ${err.message}. Falling back to mock generator.`);
+      tsharkProcess = null;
       fallbackToMock();
     });
 
-    tsharkProcess.on("close", (code) => {
-      console.log(`[Tshark] Process exited with code ${code}`);
+    proc.on("close", (code) => {
+      if (tsharkProcess !== proc) return;
+      tsharkProcess = null;
+      const elapsed = Date.now() - startedAt;
+      console.log(`[Tshark] Process exited with code ${code} after ${elapsed}ms`);
+
       if (currentMode === "tshark") {
-        currentMode = "idle";
+        // If tshark failed quickly (e.g. missing capture permissions or invalid interface), fallback to mock
+        if (code !== 0 && elapsed < 4000) {
+          const reason = stderrBuf.trim().split(/\r?\n/).find(l => l.toLowerCase().includes("error") || l.toLowerCase().includes("permission") || l.toLowerCase().includes("no such device")) || `exited with code ${code}`;
+          lastError = `tshark ${reason} — switched to simulated mock mode`;
+          console.warn(`[Tshark] ${lastError}`);
+          fallbackToMock();
+        } else {
+          currentMode = "idle";
+          emitStatusChange();
+        }
       }
     });
 
+    emitStatusChange();
     return { mode: "tshark", binary: tsharkBin, iface };
   } catch (err) {
+    lastError = `tshark spawn exception (${err.message}) — switched to mock mode`;
     console.error(`[Tshark Spawn Exception]: ${err.message}. Falling back to mock.`);
     fallbackToMock();
     return { mode: "mock", binary: null, iface };
@@ -156,14 +194,16 @@ function fallbackToMock() {
   mockGenerator.startMockStream(currentSubnet, (pkt) => {
     if (onPacketCallback) onPacketCallback(pkt, false);
   }, onDeviceSeedCallback);
+  emitStatusChange();
 }
 
 function stop() {
   if (tsharkProcess) {
-    try {
-      tsharkProcess.kill();
-    } catch (_) {}
+    const proc = tsharkProcess;
     tsharkProcess = null;
+    try {
+      proc.kill();
+    } catch (_) {}
   }
   mockGenerator.stopMockStream();
   currentMode = "idle";
@@ -175,7 +215,8 @@ function getStatus() {
     mode: currentMode,
     iface: currentIface,
     subnet: currentSubnet,
-    hasTsharkBinary: !!findTsharkPath()
+    hasTsharkBinary: !!findTsharkPath(),
+    lastError
   };
 }
 

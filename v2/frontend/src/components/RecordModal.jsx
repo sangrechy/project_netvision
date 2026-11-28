@@ -9,7 +9,7 @@ export default function RecordModal({ isOpen, onClose, recording }) {
     if (isOpen) {
       fetchRecordings();
     }
-  }, [isOpen]);
+  }, [isOpen, recording?.recording]);
 
   const fetchRecordings = async () => {
     try {
@@ -27,14 +27,31 @@ export default function RecordModal({ isOpen, onClose, recording }) {
 
   const handleStopRecording = () => {
     socket.emit('stop_recording');
-    setTimeout(fetchRecordings, 600);
+    setTimeout(fetchRecordings, 500);
+  };
+
+  const handleDeleteRecording = async (filename) => {
+    try {
+      const res = await fetch(`/api/recordings/${encodeURIComponent(filename)}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setRecordingsList((prev) => prev.filter((f) => f.name !== filename));
+      }
+    } catch (_) {}
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fade-in">
-      <div className="w-full max-w-md p-6 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 flex flex-col gap-5">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md p-6 rounded-3xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-lg dark:shadow-neu-dark-lg border border-white/60 dark:border-white/10 flex flex-col gap-5 animate-scale-in"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-300/40 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-2">
@@ -61,7 +78,7 @@ export default function RecordModal({ isOpen, onClose, recording }) {
                   RECORDING IN PROGRESS
                 </span>
                 <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200">
-                  {recording.count} packets
+                  {(recording.count || 0).toLocaleString()} packets
                 </span>
               </div>
               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
@@ -110,10 +127,10 @@ export default function RecordModal({ isOpen, onClose, recording }) {
         {/* Existing Capture Recordings */}
         <div className="flex flex-col gap-2">
           <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Saved Capture Files
+            Saved Capture Files ({recordingsList.length})
           </span>
 
-          <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+          <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
             {recordingsList.length === 0 ? (
               <div className="text-center py-4 text-xs text-slate-400">
                 No saved recordings yet.
@@ -122,7 +139,7 @@ export default function RecordModal({ isOpen, onClose, recording }) {
               recordingsList.map((file) => (
                 <div
                   key={file.name}
-                  className="p-2.5 rounded-xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm border border-white/40 dark:border-white/5 flex items-center justify-between text-xs"
+                  className="p-2.5 rounded-xl bg-neu-light-surface dark:bg-neu-dark-surface shadow-neu-sm dark:shadow-neu-dark-sm border border-white/40 dark:border-white/5 flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0 pr-2">
                     <div className="font-mono font-medium text-slate-800 dark:text-slate-200 truncate">
@@ -132,13 +149,22 @@ export default function RecordModal({ isOpen, onClose, recording }) {
                       {(file.size / 1024).toFixed(1)} KB
                     </div>
                   </div>
-                  <a
-                    href={file.url}
-                    download={file.name}
-                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-200 dark:bg-slate-700 hover:text-neu-accent-orange active-press shrink-0"
-                  >
-                    Download
-                  </a>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={file.url}
+                      download={file.name}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-200 dark:bg-slate-700 hover:text-neu-accent-orange active-press"
+                    >
+                      Download
+                    </a>
+                    <button
+                      onClick={() => handleDeleteRecording(file.name)}
+                      title="Delete recording"
+                      className="px-2 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 text-rose-500 hover:bg-rose-500 hover:text-white active-press"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
               ))
             )}

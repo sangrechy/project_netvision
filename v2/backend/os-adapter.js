@@ -88,7 +88,7 @@ function autoDetectHotspot() {
       return {
         platform: "linux",
         iface: nmHotspot.name,
-        subnet: "10.42.",
+        subnet: getSubnetFromAddress(nmHotspot.address),
         gatewayIp: nmHotspot.address
       };
     }
@@ -96,11 +96,10 @@ function autoDetectHotspot() {
     // Check wlan* interface
     const wlan = ifaces.find(i => i.name.startsWith("wlan") || i.name.startsWith("ap"));
     if (wlan) {
-      const subnetParts = wlan.address.split(".").slice(0, 3).join(".") + ".";
       return {
         platform: "linux",
         iface: wlan.name,
-        subnet: subnetParts,
+        subnet: getSubnetFromAddress(wlan.address),
         gatewayIp: wlan.address
       };
     }
@@ -109,11 +108,10 @@ function autoDetectHotspot() {
   // 4. Fallback: First candidate or primary non-loopback
   const candidate = ifaces.find(i => i.isHotspotCandidate) || ifaces[0];
   if (candidate) {
-    const parts = candidate.address.split(".").slice(0, 3).join(".") + ".";
     return {
       platform: process.platform,
       iface: candidate.name,
-      subnet: parts,
+      subnet: getSubnetFromAddress(candidate.address),
       gatewayIp: candidate.address
     };
   }
@@ -127,11 +125,21 @@ function autoDetectHotspot() {
   };
 }
 
+function getSubnetFromAddress(address) {
+  if (!address || typeof address !== "string") return isWin ? "192.168.137." : "10.42.0.";
+  const parts = address.split(".");
+  if (parts.length === 4) {
+    return `${parts[0]}.${parts[1]}.${parts[2]}.`;
+  }
+  return address;
+}
+
 function isClientIp(ip, subnet) {
-  if (!ip || !ip.startsWith(subnet)) return false;
+  if (!ip || !subnet || !ip.startsWith(subnet)) return false;
   // Exclude gateway (.1) and broadcast (.255)
-  const lastOctet = ip.slice(subnet.length);
-  return lastOctet !== "1" && lastOctet !== "255";
+  const parts = ip.split(".");
+  const lastOctet = parts[parts.length - 1];
+  return lastOctet !== "1" && lastOctet !== "255" && lastOctet !== "0";
 }
 
 module.exports = {
@@ -139,5 +147,6 @@ module.exports = {
   isLinux,
   getInterfaces,
   autoDetectHotspot,
+  getSubnetFromAddress,
   isClientIp
 };

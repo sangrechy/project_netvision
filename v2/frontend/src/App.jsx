@@ -23,7 +23,9 @@ export default function App() {
     gatewayIp: '192.168.137.1',
     platform: 'win32'
   });
-  const [status, setStatus] = useState({ running: true, mode: 'mock', hasTsharkBinary: false });
+  const [connected, setConnected] = useState(socket.connected);
+  const [dismissedNotice, setDismissedNotice] = useState(null);
+  const [status, setStatus] = useState({ running: true, mode: 'mock', hasTsharkBinary: false, lastError: null });
   const [interfaces, setInterfaces] = useState([]);
   const [devices, setDevices] = useState([]);
   const [appStats, setAppStats] = useState([]);
@@ -60,6 +62,12 @@ export default function App() {
 
   // Socket.IO event listeners
   useEffect(() => {
+    const onConnect = () => setConnected(true);
+    const onDisconnect = () => setConnected(false);
+
+    socket.on('connect', onConnect);
+    socket.on('disconnect', onDisconnect);
+
     socket.on('init', (data) => {
       if (data.config) setConfig(data.config);
       if (data.status) setStatus(data.status);
@@ -67,6 +75,7 @@ export default function App() {
       if (data.devices) setDevices(data.devices);
       if (data.stats) setStats(data.stats);
       if (data.appStats) setAppStats(data.appStats);
+      if (data.recording !== undefined) setRecording(data.recording);
     });
 
     socket.on('status_change', (st) => setStatus(st));
@@ -105,6 +114,8 @@ export default function App() {
     }, 1000);
 
     return () => {
+      socket.off('connect', onConnect);
+      socket.off('disconnect', onDisconnect);
       socket.off('init');
       socket.off('status_change');
       socket.off('config_change');
@@ -129,12 +140,26 @@ export default function App() {
       <Header
         theme={theme}
         setTheme={setTheme}
+        connected={connected}
         status={status}
         config={config}
         interfaces={interfaces}
         recording={recording}
         onOpenRecordModal={() => setIsRecordModalOpen(true)}
       />
+
+      {/* Optional Capture Fallback Notice */}
+      {status?.lastError && dismissedNotice !== status.lastError && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 font-medium animate-fade-in">
+          <span>ℹ️ {status.lastError}</span>
+          <button
+            onClick={() => setDismissedNotice(status.lastError)}
+            className="text-amber-600 dark:text-amber-400 hover:opacity-75 font-bold px-1.5"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Hero Showcase Grid: Gateway Card + Concentric Dial ("Who Uses the Network") */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
@@ -143,7 +168,9 @@ export default function App() {
           <GatewayCard
             config={config}
             stats={stats}
+            status={status}
             devicesCount={devices.filter((d) => d.online).length}
+            topApp={appStats[0] || null}
           />
         </div>
 
@@ -237,6 +264,8 @@ export default function App() {
             packets={packets}
             selectedDeviceIp={selectedDeviceIp}
             onClearDeviceFilter={() => setSelectedDeviceIp(null)}
+            selectedApp={selectedApp}
+            onClearAppFilter={() => setSelectedApp(null)}
           />
         </div>
       )}
@@ -271,6 +300,8 @@ export default function App() {
           packets={packets}
           selectedDeviceIp={selectedDeviceIp}
           onClearDeviceFilter={() => setSelectedDeviceIp(null)}
+          selectedApp={selectedApp}
+          onClearAppFilter={() => setSelectedApp(null)}
         />
       )}
 

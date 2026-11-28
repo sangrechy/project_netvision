@@ -127,24 +127,81 @@ const APP_RULES = [
     category: "CDN & Security",
     icon: "☁️",
     color: "#F38020",
-    match: [/cloudflare\.com$/i, /cloudflare-dns\.com$/i]
+    match: [/cloudflare\.com$/i, /cloudflare-dns\.com$/i, /1\.1\.1\.1$/i]
+  },
+  {
+    name: "Reddit",
+    category: "Social Media",
+    icon: "👽",
+    color: "#FF4500",
+    match: [/reddit\.com$/i, /redd\.it$/i, /redditstatic\.com$/i, /redditmedia\.com$/i]
+  },
+  {
+    name: "Twitch",
+    category: "Streaming Video",
+    icon: "🟣",
+    color: "#9146FF",
+    match: [/twitch\.tv$/i, /ttvnw\.net$/i, /jtvnw\.net$/i]
+  },
+  {
+    name: "Steam",
+    category: "Gaming",
+    icon: "🕹️",
+    color: "#1b2838",
+    match: [/steampowered\.com$/i, /steamstatic\.com$/i, /steamcommunity\.com$/i, /steamcontent\.com$/i]
+  },
+  {
+    name: "Zoom",
+    category: "Video Conferencing",
+    icon: "📹",
+    color: "#2D8CFF",
+    match: [/zoom\.us$/i, /zoom\.com$/i]
+  },
+  {
+    name: "Slack",
+    category: "Messaging",
+    icon: "💼",
+    color: "#4A154B",
+    match: [/slack\.com$/i, /slack-edge\.com$/i]
+  },
+  {
+    name: "LinkedIn",
+    category: "Social Media",
+    icon: "🔗",
+    color: "#0A66C2",
+    match: [/linkedin\.com$/i, /licdn\.com$/i]
+  },
+  {
+    name: "Snapchat",
+    category: "Social Media",
+    icon: "👻",
+    color: "#FFFC00",
+    match: [/snapchat\.com$/i, /sc-cdn\.net$/i, /snap\.com$/i]
   }
 ];
+
+const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const IPV6_REGEX = /^[0-9a-f:]+$/i;
+
+function isIpLiteral(value) {
+  if (!value) return false;
+  return IPV4_REGEX.test(value) || (value.includes(":") && IPV6_REGEX.test(value));
+}
 
 /**
  * Classifies a domain or SNI into an app
  */
 function classifyApp(domain, remoteIp) {
-  if (!domain || domain === "Unknown") {
+  if (!domain || domain === "Unknown" || isIpLiteral(domain)) {
     return {
-      name: remoteIp ? `IP: ${remoteIp}` : "General Web",
+      name: "Direct IP Traffic",
       category: "Network Traffic",
       icon: "🌐",
       color: "#64748b"
     };
   }
 
-  const cleanDomain = domain.toLowerCase().trim();
+  const cleanDomain = domain.toLowerCase().trim().replace(/\.$/, "");
 
   for (const rule of APP_RULES) {
     for (const pattern of rule.match) {
@@ -159,15 +216,20 @@ function classifyApp(domain, remoteIp) {
     }
   }
 
-  // Fallback: extract root domain name (e.g. reddit.com, twitch.tv)
-  const parts = cleanDomain.split(".");
-  let root = cleanDomain;
+  // Fallback: extract root domain name (e.g. example.com, twitch.tv)
+  const parts = cleanDomain.split(".").filter(Boolean);
+  let label = cleanDomain;
   if (parts.length >= 2) {
-    root = parts.slice(-2).join(".");
+    // Handle common two-part TLDs like co.uk, com.au
+    const lastTwo = parts.slice(-2).join(".");
+    if (parts.length >= 3 && /^(co|com|org|net|gov|edu)\.[a-z]{2}$/i.test(lastTwo)) {
+      label = parts[parts.length - 3];
+    } else {
+      label = parts[parts.length - 2];
+    }
   }
 
-  // Format capitalized root
-  const appTitle = root.split(".")[0].charAt(0).toUpperCase() + root.split(".")[0].slice(1);
+  const appTitle = label ? label.charAt(0).toUpperCase() + label.slice(1) : "Web Service";
 
   return {
     name: appTitle,
