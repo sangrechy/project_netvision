@@ -14,16 +14,17 @@ const fs = require("fs");
 const { isWin, isLinux, autoDetectHotspot, getInterfaces } = require("./os-adapter");
 const devices = require("./devices");
 const tshark = require("./tshark");
+const parser = require("./parser");
 const { setupSockets, startCapture, stopActiveRecording, getConfig } = require("./sockets");
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3001;
-const isMockRequested = process.argv.includes("--mock") || process.env.MOCK === "true";
 
 const detected = autoDetectHotspot();
 const HOTSPOT_IFACE = process.env.HOTSPOT_IFACE || detected.iface;
 const HOTSPOT_SUBNET = process.env.HOTSPOT_SUBNET || detected.subnet;
 const GATEWAY_IP = detected.gatewayIp;
+const NETWORK_MODE = detected.networkMode || "local";
 
 console.log(`
 \x1b[36m╔══════════════════════════════════════════════════════════════╗
@@ -32,10 +33,12 @@ console.log(`
 ╠══════════════════════════════════════════════════════════════╣
 ║  Platform     : ${(process.platform + (isWin ? " (Windows)" : isLinux ? " (Linux)" : "")).padEnd(44)}║
 ║  Port         : ${String(PORT).padEnd(44)}║
+║  Network Mode : ${(NETWORK_MODE === "hotspot" ? "Hotspot Active" : "Local Device (No Hotspot)").padEnd(44)}║
 ║  Interface    : ${String(HOTSPOT_IFACE).padEnd(44)}║
 ║  Subnet       : ${String(HOTSPOT_SUBNET).padEnd(44)}║
+║  Local IP     : ${String(detected.localIp || GATEWAY_IP).padEnd(44)}║
 ║  Gateway IP   : ${String(GATEWAY_IP).padEnd(44)}║
-║  Capture Mode : ${(isMockRequested ? "Simulated Mock Mode" : "Native Tshark (Auto-fallback)").padEnd(44)}║
+║  Capture Mode : ${"Native Tshark Live Capture".padEnd(44)}║
 ╚══════════════════════════════════════════════════════════════╝\x1b[0m
 `);
 
@@ -58,6 +61,19 @@ app.get("/api/health", (req, res) => {
     platform: process.platform,
     uptimeSec: Math.floor(process.uptime()),
     tsharkStatus: tshark.getStatus()
+  });
+});
+
+app.get("/api/debug", (req, res) => {
+  res.json({
+    version: "2.0.0",
+    platform: process.platform,
+    nodeVersion: process.version,
+    uptimeSec: Math.floor(process.uptime()),
+    config: getConfig(),
+    interfaces: getInterfaces(),
+    parser: parser.getParserStats(),
+    tshark: tshark.getDebugInfo()
   });
 });
 
@@ -132,6 +148,11 @@ const hotspotConfig = {
   iface: HOTSPOT_IFACE,
   subnet: HOTSPOT_SUBNET,
   gatewayIp: GATEWAY_IP,
+  localIp: detected.localIp || GATEWAY_IP,
+  localMac: detected.localMac || null,
+  networkMode: NETWORK_MODE,
+  isHotspotActive: !!detected.isHotspotActive,
+  routerIps: detected.routerIps || [],
   platform: process.platform
 };
 
@@ -141,8 +162,8 @@ devices.init(hotspotConfig);
 // Setup WebSockets hub
 setupSockets(io, hotspotConfig);
 
-// Start packet capture (tshark or mock fallback)
-startCapture(HOTSPOT_IFACE, HOTSPOT_SUBNET, isMockRequested);
+// Start live packet capture via tshark
+startCapture(HOTSPOT_IFACE, HOTSPOT_SUBNET);
 
 // ── Server Listen ─────────────────────────────────────────────────────────────
 server.listen(PORT, () => {

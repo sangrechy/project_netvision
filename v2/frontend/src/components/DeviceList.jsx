@@ -179,8 +179,15 @@ export default function DeviceList({ devices, selectedDeviceIp, onSelectDevice }
                     </div>
 
                     <div className="min-w-0">
-                      <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
-                        {dev.name || dev.hostname || dev.ip}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate">
+                          {dev.name || dev.hostname || dev.ip}
+                        </span>
+                        {dev.isSelf && (
+                          <span className="text-[9px] uppercase font-black px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 shrink-0">
+                            This Device
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] text-slate-400 truncate">
                         {dev.vendor || 'Unknown Vendor'}

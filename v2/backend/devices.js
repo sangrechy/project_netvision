@@ -1,20 +1,12 @@
 /**
  * devices.js — NetVision V2
- * Advanced Multi-Tier Device & Hostname Discovery for Windows & Linux.
- *
- * Hostname Resolution Tiers:
- *   1. Packet-level DHCP Option 12 & mDNS (.local) query snooping
- *   2. System DHCP leases (/var/lib/NetworkManager/dnsmasq-*.leases)
- *   3. Windows NetBIOS adapter query (nbtstat -A) & ping -a
- *   4. Reverse DNS PTR lookups (Resolve-DnsName / getent hosts / dns.reverse)
- *   5. MAC OUI Vendor signature & private MAC detection
+ * Common OS-agnostic device registry, OUI vendor lookup, traffic & rate tracking.
+ * Delegates OS-specific ARP/neighbor scanning and hostname resolution to ./windows or ./linux.
  */
 
-const { exec } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+const os = require("os");
 const dns = require("dns");
-const { isWin, isLinux, isClientIp } = require("./os-adapter");
+const { driver, getLocalIps, getHostInfo, isClientIp } = require("./os-adapter");
 
 let OUI_DB = {};
 try {
@@ -28,10 +20,19 @@ const registry = new Map();
 // Map<ip, bytesInCurrentSecond>
 const rateAccumulator = new Map();
 
-let currentSubnet = "192.168.137.";
-let currentGatewayIp = "192.168.137.1";
+let networkContext = {
+  networkMode: "local", // "hotspot" | "local"
+  isHotspotActive: false,
+  iface: null,
+  subnet: "192.168.137.",
+  localIp: null,
+  localMac: null,
+  gatewayIp: "192.168.137.1",
+  routerIps: new Set()
+};
+
 let isScanning = false;
-let listeners = {
+const listeners = {
   newDevice: [],
   deviceUpdate: []
 };
@@ -55,7 +56,7 @@ function normalizeMac(mac) {
 }
 
 function lookupVendor(mac) {
-  if (!mac) return { vendor: "Unknown", type: "unknown" };
+  if (!mac) return { vendor: "Unknown Vendor", type: "unknown" };
   const prefix = mac.substring(0, 8).toLowerCase();
   if (OUI_DB[prefix]) {
     return OUI_DB[prefix];
@@ -72,7 +73,6 @@ function lookupVendor(mac) {
 
 function buildDeviceName(hostname, vendor, type, ip) {
   if (hostname && hostname !== "*" && hostname !== "Unknown" && hostname.length > 1) {
-    // Clean up common suffix
     return hostname.replace(/\.local$/i, "").replace(/\.lan$/i, "");
   }
   if (vendor && vendor !== "Unknown Vendor" && !vendor.includes("Randomized")) {
@@ -86,55 +86,79 @@ function buildDeviceName(hostname, vendor, type, ip) {
 }
 
 /**
- * Multi-Tier Hostname Resolver
+ * Ensures THIS machine is registered and clearly labeled as "This Device" when in local mode
+ * (i.e. when no hotspot is active and we are monitoring this machine's own adapter).
  */
-function resolveAllHostnameWays(ip, currentDevice) {
+function ensureSelfDevice() {
+  if (networkContext.networkMode !== "local") return;
+
+  const hostInfo = getHostInfo(networkContext.iface);
+  const selfIp = networkContext.localIp || hostInfo.ip;
+  if (!selfIp) return;
+
+  const selfMac = normalizeMac(networkContext.localMac || hostInfo.mac);
+  const { vendor } = lookupVendor(selfMac);
+  const hostName = os.hostname() || hostInfo.hostname || "This Device";
+  const now = Date.now();
+
+  let existing = registry.get(selfIp);
+  if (!existing) {
+    const selfDevice = {
+      ip: selfIp,
+      mac: selfMac || "Local Adapter",
+      hostname: hostName,
+      vendor: vendor !== "Unknown Vendor" ? vendor : `${process.platform === "win32" ? "Windows" : "Linux"} Host`,
+      type: "laptop",
+      icon: "💻",
+      name: `${hostName} (This Device)`,
+      role: "this_device",
+      isSelf: true,
+      state: "Active",
+      firstSeen: now,
+      lastSeen: now,
+      online: true,
+      uploadBytes: 0,
+      downloadBytes: 0,
+      uploadPkts: 0,
+      downloadPkts: 0,
+      rateBps: 0,
+      apps: {}
+    };
+    registry.set(selfIp, selfDevice);
+    notifyListeners("newDevice", selfDevice);
+  } else {
+    existing.isSelf = true;
+    existing.role = "this_device";
+    existing.name = `${hostName} (This Device)`;
+    existing.icon = "💻";
+    existing.online = true;
+    existing.lastSeen = now;
+  }
+}
+
+/**
+ * Checks whether an IP should be tracked as a remote client device
+ */
+function isAllowedClientIp(ip, subnet = networkContext.subnet) {
+  const localIps = getLocalIps();
+  return isClientIp(ip, subnet, {
+    localIps,
+    routerIps: networkContext.routerIps,
+    gatewayIp: networkContext.gatewayIp
+  });
+}
+
+function resolveAllHostnameWays(ip) {
   if (!ip) return;
+  const dev = registry.get(ip);
+  if (dev && dev.isSelf) return;
 
-  // 1. Windows: Try NetBIOS (nbtstat -A) + Reverse DNS + ping -a
-  if (isWin) {
-    // NetBIOS query
-    exec(`nbtstat -A ${ip}`, { timeout: 1500, windowsHide: true }, (nbErr, nbOut) => {
-      if (!nbErr && nbOut) {
-        const lines = nbOut.split(/\r?\n/);
-        for (const line of lines) {
-          const m = line.trim().match(/^([A-Za-z0-9_-]+)\s+<00>\s+UNIQUE/i);
-          if (m && m[1] && !m[1].startsWith("__MSBROWSE__")) {
-            updateDeviceHostname(ip, m[1].trim(), "NetBIOS");
-            return;
-          }
-        }
-      }
+  // 1. OS-specific hostname resolution (Windows NetBIOS/PTR or Linux getent/host)
+  driver.devices.resolveHostname(ip, networkContext.gatewayIp, (resolvedIp, host, source) => {
+    updateDeviceHostname(resolvedIp, host, source);
+  });
 
-      // Fallback: PowerShell Resolve-DnsName PTR or ping -a
-      exec(`powershell -NoProfile -NonInteractive -Command "try { (Resolve-DnsName ${ip} -Type PTR -ErrorAction Stop).NameHost } catch { (ping -a -n 1 -w 250 ${ip} | Select-String 'Pinging') -replace '^.*Pinging\\s+','' -replace '\\s+\\[.*$','' }"`, { timeout: 1500, windowsHide: true }, (err, stdout) => {
-        if (!err && stdout && stdout.trim() && !stdout.includes("error")) {
-          const candidate = stdout.trim();
-          if (candidate && candidate !== ip) {
-            updateDeviceHostname(ip, candidate, "DNS-PTR");
-          }
-        }
-      });
-    });
-  }
-
-  // 2. Linux: getent hosts / host command / local dns reverse
-  if (isLinux) {
-    exec(`getent hosts ${ip} | awk '{print $2}'`, { timeout: 1500 }, (err, stdout) => {
-      if (!err && stdout && stdout.trim()) {
-        updateDeviceHostname(ip, stdout.trim(), "getent");
-        return;
-      }
-
-      exec(`host ${ip} ${currentGatewayIp} 2>/dev/null | grep "domain name pointer" | awk '{print $NF}' | sed 's/\\.$//'`, { timeout: 1500 }, (hErr, hOut) => {
-        if (!hErr && hOut && hOut.trim()) {
-          updateDeviceHostname(ip, hOut.trim(), "DNS-Host");
-        }
-      });
-    });
-  }
-
-  // 3. Node.js built-in reverse DNS lookup
+  // 2. Common Node.js reverse DNS lookup
   dns.reverse(ip, (err, hostnames) => {
     if (!err && hostnames && hostnames.length > 0) {
       updateDeviceHostname(ip, hostnames[0], "Node-DNS");
@@ -148,7 +172,7 @@ function updateDeviceHostname(ip, newHostname, source = "auto") {
   if (!cleanHost || cleanHost === ip || cleanHost === "*" || cleanHost.length <= 1) return;
 
   const dev = registry.get(ip);
-  if (dev) {
+  if (dev && !dev.isSelf) {
     if (!dev.hostname || dev.hostname.startsWith("Host-") || dev.hostname.startsWith("Private")) {
       dev.hostname = cleanHost;
       dev.name = buildDeviceName(cleanHost, dev.vendor, dev.type, ip);
@@ -158,218 +182,126 @@ function updateDeviceHostname(ip, newHostname, source = "auto") {
   }
 }
 
-/**
- * Scan on Windows using PowerShell Get-NetNeighbor or arp -a
- */
-function scanWindows(subnet, cb) {
-  const psCmd = `Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '${subnet}*' -and $_.IPAddress -ne '${subnet}1' -and $_.IPAddress -ne '${subnet}255' } | Select-Object -Property IPAddress, LinkLayerAddress, State | ConvertTo-Json -Compress`;
-
-  exec(`powershell -NoProfile -NonInteractive -Command "${psCmd}"`, { timeout: 4000, windowsHide: true }, (err, stdout) => {
-    if (!err && stdout && stdout.trim()) {
-      try {
-        let items = JSON.parse(stdout.trim());
-        if (!Array.isArray(items)) items = [items];
-        const found = items
-          .filter(i => i.IPAddress && i.LinkLayerAddress && i.LinkLayerAddress.length >= 11)
-          .map(i => ({
-            ip: i.IPAddress,
-            mac: normalizeMac(i.LinkLayerAddress),
-            state: i.State || "Active"
-          }));
-        return cb(found);
-      } catch (_) {}
-    }
-
-    // Fallback to arp -a on Windows
-    exec("arp -a", { timeout: 3000, windowsHide: true }, (arpErr, arpOut) => {
-      if (arpErr || !arpOut) return cb([]);
-      const found = [];
-      const lines = arpOut.split(/\r?\n/);
-      for (const line of lines) {
-        const m = line.trim().match(/^(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})/i);
-        if (m) {
-          const ip = m[1];
-          const mac = normalizeMac(m[2]);
-          if (isClientIp(ip, subnet) && mac) {
-            found.push({ ip, mac, state: "Reachable" });
-          }
-        }
-      }
-      cb(found);
-    });
-  });
-}
-
-/**
- * Scan on Linux using /proc/net/arp and dnsmasq leases
- */
-function scanLinux(subnet, cb) {
-  const found = [];
-  const hostnames = new Map();
-
-  // Try reading dnsmasq leases (NetworkManager default)
-  try {
-    const leaseFiles = [
-      "/var/lib/misc/dnsmasq.leases",
-      "/var/lib/dnsmasq/dnsmasq.leases",
-      "/tmp/dhcp.leases"
-    ];
-    const nmDir = "/var/lib/NetworkManager";
-    if (fs.existsSync(nmDir)) {
-      const files = fs.readdirSync(nmDir).filter(f => f.startsWith("dnsmasq-") && f.endsWith(".leases"));
-      for (const f of files) leaseFiles.push(path.join(nmDir, f));
-    }
-
-    for (const lf of leaseFiles) {
-      if (fs.existsSync(lf)) {
-        const content = fs.readFileSync(lf, "utf8");
-        for (const line of content.split("\n")) {
-          const parts = line.trim().split(/\s+/);
-          // <timestamp> <mac> <ip> <hostname>
-          if (parts.length >= 4 && parts[3] !== "*") {
-            hostnames.set(parts[2], parts[3]);
-          }
-        }
-      }
-    }
-  } catch (_) {}
-
-  // Read /proc/net/arp
-  fs.readFile("/proc/net/arp", "utf8", (err, data) => {
-    if (!err && data) {
-      const lines = data.split("\n").slice(1);
-      for (const line of lines) {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length >= 4) {
-          const ip = parts[0];
-          const mac = normalizeMac(parts[3]);
-          const flags = parts[2];
-          if (flags !== "0x0" && isClientIp(ip, subnet) && mac) {
-            found.push({
-              ip,
-              mac,
-              hostname: hostnames.get(ip) || null,
-              state: "Reachable"
-            });
-          }
-        }
-      }
-      return cb(found);
-    }
-
-    // Fallback to ip neigh show
-    exec("ip neigh show", { timeout: 3000 }, (ipErr, ipOut) => {
-      if (ipErr || !ipOut) return cb([]);
-      const lines = ipOut.split("\n");
-      for (const line of lines) {
-        const m = line.trim().match(/^(\d+\.\d+\.\d+\.\d+)\s+dev\s+\S+\s+lladdr\s+([0-9a-f]{2}(?::[0-9a-f]{2}){5})/i);
-        if (m) {
-          const ip = m[1];
-          const mac = normalizeMac(m[2]);
-          if (isClientIp(ip, subnet) && mac) {
-            found.push({ ip, mac, hostname: hostnames.get(ip) || null, state: "Reachable" });
-          }
-        }
-      }
-      cb(found);
-    });
-  });
-}
-
 function scan() {
   if (isScanning) return;
   isScanning = true;
 
-  const scanner = isWin ? scanWindows : scanLinux;
-
-  scanner(currentSubnet, (discovered) => {
-    const now = Date.now();
-
-    for (const d of discovered) {
-      let existing = registry.get(d.ip);
-      if (!existing) {
-        const { vendor, type } = lookupVendor(d.mac);
-        const device = {
-          ip: d.ip,
-          mac: d.mac,
-          hostname: d.hostname || null,
-          vendor,
-          type,
-          icon: TYPE_ICONS[type] || "📶",
-          name: buildDeviceName(d.hostname, vendor, type, d.ip),
-          state: d.state || "Active",
-          firstSeen: now,
-          lastSeen: now,
-          online: true,
-          uploadBytes: 0,
-          downloadBytes: 0,
-          uploadPkts: 0,
-          downloadPkts: 0,
-          rateBps: 0,
-          apps: {} // track app breakdown per device
-        };
-
-        registry.set(d.ip, device);
-
-        // Run multi-tier hostname resolver
-        resolveAllHostnameWays(d.ip, device);
-
-        notifyListeners("newDevice", device);
-      } else {
-        existing.lastSeen = now;
-        existing.online = true;
-        if (d.mac && !existing.mac) {
-          existing.mac = d.mac;
-          const { vendor, type } = lookupVendor(d.mac);
-          existing.vendor = vendor;
-          existing.type = type;
-          existing.icon = TYPE_ICONS[type] || "📶";
-          existing.name = buildDeviceName(existing.hostname, vendor, type, existing.ip);
-        }
-        if (d.hostname && (!existing.hostname || existing.hostname.startsWith("Host-"))) {
-          existing.hostname = d.hostname;
-          existing.name = buildDeviceName(d.hostname, existing.vendor, existing.type, existing.ip);
-        }
-      }
-    }
-
-    // Check offline status
-    for (const [ip, dev] of registry.entries()) {
-      if (now - dev.lastSeen > 35_000) {
-        dev.online = false;
-      }
-    }
-
+  // In local mode (no hotspot), register this machine itself as "This Device"
+  // and do NOT misclassify upstream routers or LAN neighbors as hotspot clients.
+  if (networkContext.networkMode === "local") {
+    ensureSelfDevice();
     isScanning = false;
-  });
+    return;
+  }
+
+  // In hotspot mode, scan OS neighbor/ARP/DHCP tables for connected hotspot clients
+  driver.devices.scanNeighbors(
+    {
+      subnet: networkContext.subnet,
+      isAllowedClientIp
+    },
+    (discovered) => {
+      const now = Date.now();
+
+      for (const d of discovered) {
+        let existing = registry.get(d.ip);
+        if (!existing) {
+          const { vendor, type } = lookupVendor(d.mac);
+          const device = {
+            ip: d.ip,
+            mac: d.mac,
+            hostname: d.hostname || null,
+            vendor,
+            type,
+            icon: TYPE_ICONS[type] || "📶",
+            name: buildDeviceName(d.hostname, vendor, type, d.ip),
+            role: "client",
+            isSelf: false,
+            state: d.state || "Active",
+            firstSeen: now,
+            lastSeen: now,
+            online: true,
+            uploadBytes: 0,
+            downloadBytes: 0,
+            uploadPkts: 0,
+            downloadPkts: 0,
+            rateBps: 0,
+            apps: {}
+          };
+
+          registry.set(d.ip, device);
+          resolveAllHostnameWays(d.ip);
+          notifyListeners("newDevice", device);
+        } else {
+          existing.lastSeen = now;
+          existing.online = true;
+          if (d.mac && (!existing.mac || existing.mac === "Unknown")) {
+            existing.mac = d.mac;
+            const { vendor, type } = lookupVendor(d.mac);
+            existing.vendor = vendor;
+            existing.type = type;
+            existing.icon = TYPE_ICONS[type] || "📶";
+            existing.name = buildDeviceName(existing.hostname, vendor, type, existing.ip);
+          }
+          if (d.hostname && (!existing.hostname || existing.hostname.startsWith("Host-"))) {
+            existing.hostname = d.hostname;
+            existing.name = buildDeviceName(d.hostname, existing.vendor, existing.type, existing.ip);
+          }
+        }
+      }
+
+      // Mark idle clients offline
+      for (const [, dev] of registry.entries()) {
+        if (!dev.isSelf && now - dev.lastSeen > 35_000) {
+          dev.online = false;
+        }
+      }
+
+      isScanning = false;
+    }
+  );
 }
 
 function recordTraffic(ip, bytes, direction, app = null) {
   if (!ip) return;
+
   let dev = registry.get(ip);
-  if (!dev && isClientIp(ip, currentSubnet)) {
-    dev = {
-      ip,
-      mac: "Unknown",
-      hostname: null,
-      vendor: "Unknown",
-      type: "unknown",
-      icon: "📶",
-      name: `Host-${ip.split(".").pop()}`,
-      state: "Active",
-      firstSeen: Date.now(),
-      lastSeen: Date.now(),
-      online: true,
-      uploadBytes: 0,
-      downloadBytes: 0,
-      uploadPkts: 0,
-      downloadPkts: 0,
-      rateBps: 0,
-      apps: {}
-    };
-    registry.set(ip, dev);
-    resolveAllHostnameWays(ip, dev);
-    setTimeout(scan, 200);
+
+  if (!dev) {
+    if (networkContext.networkMode === "local") {
+      if (ip === networkContext.localIp) {
+        ensureSelfDevice();
+        dev = registry.get(ip);
+      } else {
+        // Ignore non-self IPs (like upstream router) in local mode
+        return;
+      }
+    } else if (isAllowedClientIp(ip, networkContext.subnet)) {
+      dev = {
+        ip,
+        mac: "Unknown",
+        hostname: null,
+        vendor: "Unknown Vendor",
+        type: "unknown",
+        icon: "📶",
+        name: `Host-${ip.split(".").pop()}`,
+        role: "client",
+        isSelf: false,
+        state: "Active",
+        firstSeen: Date.now(),
+        lastSeen: Date.now(),
+        online: true,
+        uploadBytes: 0,
+        downloadBytes: 0,
+        uploadPkts: 0,
+        downloadPkts: 0,
+        rateBps: 0,
+        apps: {}
+      };
+      registry.set(ip, dev);
+      resolveAllHostnameWays(ip);
+      setTimeout(scan, 200);
+    }
   }
 
   if (dev) {
@@ -383,10 +315,8 @@ function recordTraffic(ip, bytes, direction, app = null) {
       dev.downloadPkts += 1;
     }
 
-    // Accumulate bytes for real-time per-second rate calculation
     rateAccumulator.set(ip, (rateAccumulator.get(ip) || 0) + bytes);
 
-    // Track per-app bandwidth for this specific user
     if (app && app.name) {
       if (!dev.apps) dev.apps = {};
       if (!dev.apps[app.name]) {
@@ -405,39 +335,6 @@ function recordTraffic(ip, bytes, direction, app = null) {
   }
 }
 
-/**
- * Seeds a device directly (used by mock generator so hostnames/MACs/vendors are preserved)
- */
-function seedDevice(dev) {
-  if (!dev || !dev.ip) return;
-  const now = Date.now();
-  const existing = registry.get(dev.ip);
-  const merged = {
-    ip: dev.ip,
-    mac: normalizeMac(dev.mac) || dev.mac || "Unknown",
-    hostname: dev.hostname || existing?.hostname || null,
-    vendor: dev.vendor || existing?.vendor || "Unknown Vendor",
-    type: dev.type || existing?.type || "unknown",
-    icon: dev.icon || TYPE_ICONS[dev.type] || "📶",
-    name: dev.name || buildDeviceName(dev.hostname, dev.vendor, dev.type, dev.ip),
-    state: dev.state || "Active",
-    firstSeen: dev.firstSeen || existing?.firstSeen || now,
-    lastSeen: dev.lastSeen || now,
-    online: dev.online !== undefined ? dev.online : true,
-    uploadBytes: existing ? existing.uploadBytes : (dev.uploadBytes || 0),
-    downloadBytes: existing ? existing.downloadBytes : (dev.downloadBytes || 0),
-    uploadPkts: existing ? existing.uploadPkts : (dev.uploadPkts || 0),
-    downloadPkts: existing ? existing.downloadPkts : (dev.downloadPkts || 0),
-    rateBps: existing ? existing.rateBps : 0,
-    apps: existing?.apps || dev.apps || {}
-  };
-  registry.set(dev.ip, merged);
-  notifyListeners(existing ? "deviceUpdate" : "newDevice", merged);
-}
-
-/**
- * Updates per-device bytes/sec rates (called every 1s)
- */
 function tickRates() {
   for (const [ip, dev] of registry.entries()) {
     dev.rateBps = rateAccumulator.get(ip) || 0;
@@ -445,9 +342,6 @@ function tickRates() {
   rateAccumulator.clear();
 }
 
-/**
- * Resets traffic counters on all tracked devices (preserves device identity)
- */
 function resetStats() {
   rateAccumulator.clear();
   for (const dev of registry.values()) {
@@ -468,27 +362,42 @@ function notifyListeners(event, data) {
   }
 }
 
+function setNetworkConfig(cfg = {}) {
+  const modeChanged = cfg.networkMode && cfg.networkMode !== networkContext.networkMode;
+  const subnetChanged = cfg.subnet && cfg.subnet !== networkContext.subnet;
+
+  networkContext = {
+    ...networkContext,
+    ...cfg,
+    routerIps: new Set(cfg.routerIps || Array.from(networkContext.routerIps))
+  };
+
+  if (modeChanged || subnetChanged) {
+    registry.clear();
+    rateAccumulator.clear();
+  }
+
+  if (networkContext.networkMode === "local") {
+    ensureSelfDevice();
+  }
+}
+
 function init(hotspotConfig) {
-  if (hotspotConfig && hotspotConfig.subnet) {
-    currentSubnet = hotspotConfig.subnet;
-  }
-  if (hotspotConfig && hotspotConfig.gatewayIp) {
-    currentGatewayIp = hotspotConfig.gatewayIp;
-  }
+  setNetworkConfig(hotspotConfig);
   scan();
   setInterval(scan, 5000);
 }
 
 function setSubnet(subnet, gatewayIp = null) {
   if (subnet) {
-    currentSubnet = subnet;
-    currentGatewayIp = gatewayIp || `${subnet}1`;
+    networkContext.subnet = subnet;
+    if (gatewayIp) networkContext.gatewayIp = gatewayIp;
   }
 }
 
 function getAll() {
   return Array.from(registry.values()).sort((a, b) => {
-    // Sort by online, then by usage volume
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
     if (a.online !== b.online) return a.online ? -1 : 1;
     const aTotal = (a.uploadBytes || 0) + (a.downloadBytes || 0);
     const bTotal = (b.uploadBytes || 0) + (b.downloadBytes || 0);
@@ -502,9 +411,9 @@ function on(event, cb) {
 
 module.exports = {
   init,
+  setNetworkConfig,
   setSubnet,
   recordTraffic,
-  seedDevice,
   tickRates,
   resetStats,
   updateDeviceHostname,

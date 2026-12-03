@@ -8,9 +8,11 @@ import DeviceList from './components/DeviceList';
 import AppGroups from './components/AppGroups';
 import TrafficTable from './components/TrafficTable';
 import RecordModal from './components/RecordModal';
+import DebugModal from './components/DebugModal';
 
 const ROLLING_WINDOW_MS = 5000;
 const MAX_PACKETS = 300;
+const MAX_DEBUG_LOGS = 100;
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -18,14 +20,15 @@ export default function App() {
   });
 
   const [config, setConfig] = useState({
-    iface: 'Wi-Fi',
-    subnet: '192.168.137.',
-    gatewayIp: '192.168.137.1',
-    platform: 'win32'
+    iface: 'wlan0',
+    subnet: '10.42.0.',
+    gatewayIp: '10.42.0.1',
+    platform: 'linux'
   });
   const [connected, setConnected] = useState(socket.connected);
-  const [dismissedNotice, setDismissedNotice] = useState(null);
-  const [status, setStatus] = useState({ running: true, mode: 'mock', hasTsharkBinary: false, lastError: null });
+  const [status, setStatus] = useState({ running: false, mode: 'idle', hasTsharkBinary: false, lastError: null });
+  const [debugLogs, setDebugLogs] = useState([]);
+  const [captureCommand, setCaptureCommand] = useState(null);
   const [interfaces, setInterfaces] = useState([]);
   const [devices, setDevices] = useState([]);
   const [appStats, setAppStats] = useState([]);
@@ -44,6 +47,7 @@ export default function App() {
   const [selectedDeviceIp, setSelectedDeviceIp] = useState(null);
   const [selectedApp, setSelectedApp] = useState(null);
   const [isRecordModalOpen, setIsRecordModalOpen] = useState(false);
+  const [isDebugModalOpen, setIsDebugModalOpen] = useState(false);
 
   // Rolling Packet Buffer
   const [packets, setPackets] = useState([]);
@@ -71,6 +75,10 @@ export default function App() {
     socket.on('init', (data) => {
       if (data.config) setConfig(data.config);
       if (data.status) setStatus(data.status);
+      if (data.debug) {
+        setDebugLogs(data.debug.logs || []);
+        setCaptureCommand(data.debug.command || null);
+      }
       if (data.interfaces) setInterfaces(data.interfaces);
       if (data.devices) setDevices(data.devices);
       if (data.stats) setStats(data.stats);
@@ -79,6 +87,16 @@ export default function App() {
     });
 
     socket.on('status_change', (st) => setStatus(st));
+    socket.on('debug_info', (info) => {
+      if (info?.logs) setDebugLogs(info.logs);
+      if (info?.command !== undefined) setCaptureCommand(info.command);
+    });
+    socket.on('debug_log', (entry) => {
+      setDebugLogs((prev) => [entry, ...prev].slice(0, MAX_DEBUG_LOGS));
+    });
+    socket.on('capture_error', (errObj) => {
+      setStatus((prev) => ({ ...prev, running: false, mode: 'error', lastError: errObj }));
+    });
     socket.on('config_change', (cfg) => setConfig(cfg));
     socket.on('stats', (st) => setStats(st));
     socket.on('devices', (devs) => setDevices(devs));
@@ -118,6 +136,9 @@ export default function App() {
       socket.off('disconnect', onDisconnect);
       socket.off('init');
       socket.off('status_change');
+      socket.off('debug_info');
+      socket.off('debug_log');
+      socket.off('capture_error');
       socket.off('config_change');
       socket.off('stats');
       socket.off('devices');
@@ -146,18 +167,44 @@ export default function App() {
         interfaces={interfaces}
         recording={recording}
         onOpenRecordModal={() => setIsRecordModalOpen(true)}
+        onOpenDebugModal={() => setIsDebugModalOpen(true)}
       />
 
-      {/* Optional Capture Fallback Notice */}
-      {status?.lastError && dismissedNotice !== status.lastError && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 font-medium animate-fade-in">
-          <span>ℹ️ {status.lastError}</span>
-          <button
-            onClick={() => setDismissedNotice(status.lastError)}
-            className="text-amber-600 dark:text-amber-400 hover:opacity-75 font-bold px-1.5"
-          >
-            ✕
-          </button>
+      {/* Live Capture Error Banner */}
+      {status?.mode === 'error' && status?.lastError && (
+        <div className="p-4 rounded-3xl bg-rose-500/10 border border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-fade-in">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="text-xs font-extrabold text-rose-500 flex items-center gap-2">
+              <span>⚠️ Packet Capture Failed</span>
+              {status.lastError.code !== null && status.lastError.code !== undefined && (
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15">
+                  code {status.lastError.code}
+                </span>
+              )}
+            </div>
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 break-words">
+              {status.lastError.message}
+            </div>
+            {status.lastError.hint && (
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                {status.lastError.hint}
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => socket.emit('retry_capture')}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-600 text-white shadow-sm active-press"
+            >
+              ↻ Retry Capture
+            </button>
+            <button
+              onClick={() => setIsDebugModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-neu-light-surface dark:bg-neu-dark-surface text-slate-700 dark:text-slate-200 shadow-neu-sm dark:shadow-neu-dark-sm active-press"
+            >
+              🛠️ Debug Logs
+            </button>
+          </div>
         </div>
       )}
 
@@ -310,6 +357,16 @@ export default function App() {
         isOpen={isRecordModalOpen}
         onClose={() => setIsRecordModalOpen(false)}
         recording={recording}
+      />
+
+      {/* Capture Diagnostics & Debug Modal */}
+      <DebugModal
+        isOpen={isDebugModalOpen}
+        onClose={() => setIsDebugModalOpen(false)}
+        status={status}
+        config={config}
+        debugLogs={debugLogs}
+        command={captureCommand}
       />
 
       {/* Footer */}

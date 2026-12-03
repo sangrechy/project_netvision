@@ -92,6 +92,7 @@ function stopActiveRecording() {
 function setupSockets(io, initialConfig) {
   ioInstance = io;
   currentConfig = { ...currentConfig, ...initialConfig };
+  parser.setNetworkContext(currentConfig);
 
   // Wire packet parser host discovery into device manager
   parser.setHostDiscoveredCallback((ip, hostname, source) => {
@@ -114,6 +115,7 @@ function setupSockets(io, initialConfig) {
       config: currentConfig,
       interfaces: getInterfaces(),
       status: tshark.getStatus(),
+      debug: tshark.getDebugInfo(),
       stats,
       appStats: getSortedAppStats(),
       devices: devices.getAll(),
@@ -123,12 +125,21 @@ function setupSockets(io, initialConfig) {
     socket.on("toggle_capture", (data) => {
       const running = data?.start ?? !tshark.getStatus().running;
       if (running) {
-        const useMock = data?.forceMock !== undefined ? data.forceMock : (tshark.getStatus().mode === "mock");
-        startCapture(currentConfig.iface, currentConfig.subnet, useMock);
+        startCapture(currentConfig.iface, currentConfig.subnet);
       } else {
         tshark.stop();
         io.emit("status_change", tshark.getStatus());
       }
+    });
+
+    socket.on("retry_capture", () => {
+      console.log(`[Socket] Retrying capture on interface: ${currentConfig.iface}`);
+      startCapture(currentConfig.iface, currentConfig.subnet);
+    });
+
+    socket.on("clear_debug_logs", () => {
+      tshark.clearDebugLogs();
+      io.emit("debug_info", tshark.getDebugInfo());
     });
 
     socket.on("change_interface", (data) => {
@@ -138,12 +149,18 @@ function setupSockets(io, initialConfig) {
         currentConfig.iface = data.iface;
         if (match && match.address) {
           currentConfig.subnet = getSubnetFromAddress(match.address);
+          currentConfig.localIp = match.address;
+          currentConfig.localMac = match.mac || null;
+          currentConfig.isHotspotActive = !!match.isHotspotCandidate;
+          currentConfig.networkMode = match.isHotspotCandidate ? "hotspot" : "local";
           currentConfig.gatewayIp = match.address;
         }
-        console.log(`[Socket] Switching interface to: ${data.iface} (subnet: ${currentConfig.subnet}, gateway: ${currentConfig.gatewayIp})`);
-        const wasMock = tshark.getStatus().mode === "mock";
-        startCapture(currentConfig.iface, currentConfig.subnet, wasMock);
+        devices.setNetworkConfig(currentConfig);
+        parser.setNetworkContext(currentConfig);
+        console.log(`[Socket] Switching interface to: ${data.iface} (mode: ${currentConfig.networkMode}, subnet: ${currentConfig.subnet})`);
+        startCapture(currentConfig.iface, currentConfig.subnet);
         io.emit("config_change", currentConfig);
+        io.emit("devices", devices.getAll());
       }
     });
 
@@ -162,11 +179,6 @@ function setupSockets(io, initialConfig) {
           io.emit("config_change", currentConfig);
         }
       }
-    });
-
-    socket.on("toggle_mock", (data) => {
-      const forceMock = data?.forceMock ?? (tshark.getStatus().mode !== "mock");
-      startCapture(currentConfig.iface, currentConfig.subnet, forceMock);
     });
 
     socket.on("start_recording", (data) => {
@@ -347,29 +359,36 @@ function writeToRecording(pkt) {
   }
 }
 
-function startCapture(iface, subnet, forceMock = false) {
+function startCapture(iface, subnet) {
   parser.setSubnet(subnet);
   devices.setSubnet(subnet, currentConfig.gatewayIp);
 
   tshark.start({
     iface,
     subnet,
-    forceMock,
-    onPacket: (raw, isRawString) => {
-      handleIncomingPacket(raw, isRawString);
-    },
-    onDeviceSeed: (dev) => {
-      devices.seedDevice(dev);
+    onPacket: (rawLine) => {
+      handleIncomingPacket(rawLine, true);
     },
     onStatusChange: (status) => {
       if (ioInstance) {
         ioInstance.emit("status_change", status);
+      }
+    },
+    onError: (errObj) => {
+      if (ioInstance) {
+        ioInstance.emit("capture_error", errObj);
+      }
+    },
+    onDebugLog: (entry) => {
+      if (ioInstance) {
+        ioInstance.emit("debug_log", entry);
       }
     }
   });
 
   if (ioInstance) {
     ioInstance.emit("status_change", tshark.getStatus());
+    ioInstance.emit("debug_info", tshark.getDebugInfo());
   }
 }
 

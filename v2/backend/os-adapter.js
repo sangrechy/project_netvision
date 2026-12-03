@@ -1,6 +1,7 @@
 /**
  * os-adapter.js — NetVision V2
- * Cross-platform network adapter and hotspot auto-detection for Windows & Linux.
+ * Thin cross-platform dispatcher that delegates OS-specific operations
+ * to ./windows or ./linux drivers.
  */
 
 const os = require("os");
@@ -8,145 +9,69 @@ const os = require("os");
 const isWin = process.platform === "win32";
 const isLinux = process.platform === "linux";
 
-/**
- * Returns all active IPv4 interfaces
- */
-function getInterfaces() {
-  const ifaces = os.networkInterfaces();
-  const list = [];
+const driver = isWin ? require("./windows") : require("./linux");
 
-  for (const [name, addrs] of Object.entries(ifaces)) {
+/**
+ * Returns a Set of all IPv4 addresses belonging to THIS machine
+ */
+function getLocalIps() {
+  const ips = new Set();
+  const ifaces = os.networkInterfaces();
+  for (const addrs of Object.values(ifaces)) {
     for (const a of addrs) {
       if (a.family === "IPv4" && !a.internal) {
-        const isWindowsHotspot = isWin && (a.address.startsWith("192.168.137.") || name.toLowerCase().includes("local area connection*"));
-        const isLinuxHotspot = isLinux && (a.address.startsWith("10.42.") || name.startsWith("wlan") || name.startsWith("ap"));
-        
-        list.push({
-          name,
-          address: a.address,
-          mac: a.mac,
-          netmask: a.netmask,
-          isHotspotCandidate: isWindowsHotspot || isLinuxHotspot
-        });
+        ips.add(a.address);
       }
     }
   }
-
-  return list;
+  return ips;
 }
 
 /**
- * Auto-detects the hotspot interface name and subnet
+ * Returns metadata about this machine itself
  */
-function autoDetectHotspot() {
-  const envIface = process.env.HOTSPOT_IFACE;
-  const envSubnet = process.env.HOTSPOT_SUBNET;
-  const ifaces = getInterfaces();
+function getHostInfo(ifaceName) {
+  const ifaces = driver.network.getInterfaces();
+  const match = ifaceName
+    ? ifaces.find(i => i.name.toLowerCase() === ifaceName.toLowerCase())
+    : ifaces.find(i => !i.isVirtual) || ifaces[0];
 
-  // 1. If explicitly defined in environment
-  if (envIface && envSubnet) {
-    const match = ifaces.find(i => i.name.toLowerCase() === envIface.toLowerCase());
-    return {
-      platform: process.platform,
-      iface: envIface,
-      subnet: envSubnet,
-      gatewayIp: match ? match.address : `${envSubnet}1`
-    };
-  }
-
-  // 2. Windows specific auto-detection
-  if (isWin) {
-    // Check 192.168.137.x interface (Standard Windows Mobile Hotspot)
-    const winHotspot = ifaces.find(i => i.address.startsWith("192.168.137."));
-    if (winHotspot) {
-      return {
-        platform: "win32",
-        iface: winHotspot.name,
-        subnet: "192.168.137.",
-        gatewayIp: winHotspot.address
-      };
-    }
-
-    // Check Local Area Connection*
-    const lac = ifaces.find(i => i.name.toLowerCase().startsWith("local area connection*"));
-    if (lac) {
-      const subnetParts = lac.address.split(".").slice(0, 3).join(".") + ".";
-      return {
-        platform: "win32",
-        iface: lac.name,
-        subnet: subnetParts,
-        gatewayIp: lac.address
-      };
-    }
-  }
-
-  // 3. Linux specific auto-detection
-  if (isLinux) {
-    // Check 10.42.x.x interface (Standard NetworkManager Hotspot)
-    const nmHotspot = ifaces.find(i => i.address.startsWith("10.42."));
-    if (nmHotspot) {
-      return {
-        platform: "linux",
-        iface: nmHotspot.name,
-        subnet: getSubnetFromAddress(nmHotspot.address),
-        gatewayIp: nmHotspot.address
-      };
-    }
-
-    // Check wlan* interface
-    const wlan = ifaces.find(i => i.name.startsWith("wlan") || i.name.startsWith("ap"));
-    if (wlan) {
-      return {
-        platform: "linux",
-        iface: wlan.name,
-        subnet: getSubnetFromAddress(wlan.address),
-        gatewayIp: wlan.address
-      };
-    }
-  }
-
-  // 4. Fallback: First candidate or primary non-loopback
-  const candidate = ifaces.find(i => i.isHotspotCandidate) || ifaces[0];
-  if (candidate) {
-    return {
-      platform: process.platform,
-      iface: candidate.name,
-      subnet: getSubnetFromAddress(candidate.address),
-      gatewayIp: candidate.address
-    };
-  }
-
-  // 5. Default safe fallback
   return {
-    platform: process.platform,
-    iface: isWin ? "Wi-Fi" : "wlan0",
-    subnet: isWin ? "192.168.137." : "10.42.0.",
-    gatewayIp: isWin ? "192.168.137.1" : "10.42.0.1"
+    hostname: os.hostname() || "This-Device",
+    ip: match ? match.address : null,
+    mac: match ? match.mac : null,
+    iface: match ? match.name : ifaceName || null
   };
 }
 
-function getSubnetFromAddress(address) {
-  if (!address || typeof address !== "string") return isWin ? "192.168.137." : "10.42.0.";
-  const parts = address.split(".");
-  if (parts.length === 4) {
-    return `${parts[0]}.${parts[1]}.${parts[2]}.`;
-  }
-  return address;
-}
-
-function isClientIp(ip, subnet) {
+/**
+ * Checks whether an IPv4 address is a remote client on `subnet`,
+ * strictly excluding network (.0), broadcast (.255), local machine IPs, and upstream routers.
+ */
+function isClientIp(ip, subnet, { localIps = null, routerIps = null, gatewayIp = null } = {}) {
   if (!ip || !subnet || !ip.startsWith(subnet)) return false;
-  // Exclude gateway (.1) and broadcast (.255)
+
   const parts = ip.split(".");
-  const lastOctet = parts[parts.length - 1];
-  return lastOctet !== "1" && lastOctet !== "255" && lastOctet !== "0";
+  if (parts.length !== 4) return false;
+  const lastOctet = parts[3];
+  if (lastOctet === "0" || lastOctet === "255") return false;
+
+  if (gatewayIp && ip === gatewayIp) return false;
+  if (localIps && localIps.has(ip)) return false;
+  if (routerIps && routerIps.has(ip)) return false;
+
+  return true;
 }
 
 module.exports = {
   isWin,
   isLinux,
-  getInterfaces,
-  autoDetectHotspot,
-  getSubnetFromAddress,
+  driver,
+  getInterfaces: () => driver.network.getInterfaces(),
+  getDefaultGateways: () => driver.network.getDefaultGateways(),
+  getSubnetFromAddress: (addr) => driver.network.getSubnetFromAddress(addr),
+  autoDetectHotspot: () => driver.network.autoDetectNetwork(),
+  getLocalIps,
+  getHostInfo,
   isClientIp
 };

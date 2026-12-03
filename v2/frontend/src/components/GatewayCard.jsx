@@ -18,7 +18,8 @@ export default function GatewayCard({ config, stats, status, devicesCount, topAp
   const quotaBytes = 1024 * 1024 * 1024; // 1 GB benchmark
   const pct = Math.min(100, Math.round((totalBytes / quotaBytes) * 100));
 
-  const slideTitles = ['Gateway Node', 'Live Velocity', 'Top Activity'];
+  const isHotspot = config?.networkMode === 'hotspot';
+  const slideTitles = [isHotspot ? 'Hotspot Gateway' : 'Local Device Mode', 'Live Velocity', 'Top Activity'];
 
   return (
     <div className="w-full flex flex-col items-center">
@@ -91,14 +92,14 @@ export default function GatewayCard({ config, stats, status, devicesCount, topAp
         {activeSlide === 0 && (
           <div className="relative z-10 my-auto">
             <div className="text-xl sm:text-2xl font-mono font-bold tracking-wider text-slate-800 dark:text-slate-100 drop-shadow-sm">
-              {config.gatewayIp || '192.168.137.1'}
+              {isHotspot ? (config.gatewayIp || '192.168.137.1') : (config.localIp || config.gatewayIp || '—')}
             </div>
             <div className="flex items-center gap-3 mt-1 text-xs font-mono text-slate-500 dark:text-slate-400">
               <span className="truncate max-w-[140px]">IF: {config.iface || 'wlan0'}</span>
               <span>•</span>
               <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1 shrink-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                {devicesCount} Devices
+                {isHotspot ? `${devicesCount} Devices` : 'This Device'}
               </span>
             </div>
           </div>
@@ -112,8 +113,14 @@ export default function GatewayCard({ config, stats, status, devicesCount, topAp
             <div className="flex items-center gap-3 mt-1 text-xs font-mono text-slate-500 dark:text-slate-400">
               <span>{(stats?.packetsPerSec || 0).toLocaleString()} pkt/s</span>
               <span>•</span>
-              <span className={status?.mode === 'mock' ? 'text-amber-500 font-semibold' : 'text-emerald-500 font-semibold'}>
-                {status?.mode === 'mock' ? 'Mock Mode' : status?.running ? 'Tshark Live' : 'Paused'}
+              <span className={
+                status?.mode === 'error'
+                  ? 'text-rose-500 font-semibold'
+                  : status?.running
+                  ? 'text-emerald-500 font-semibold'
+                  : 'text-amber-500 font-semibold'
+              }>
+                {status?.mode === 'error' ? 'Capture Error' : status?.running ? 'Tshark Live' : 'Paused'}
               </span>
             </div>
           </div>

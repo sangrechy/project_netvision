@@ -9,7 +9,8 @@ export default function Header({
   config,
   interfaces,
   recording,
-  onOpenRecordModal
+  onOpenRecordModal,
+  onOpenDebugModal
 }) {
   const [timeStr, setTimeStr] = useState('');
   const [showIfaceDropdown, setShowIfaceDropdown] = useState(false);
@@ -47,14 +48,10 @@ export default function Header({
   }, []);
 
   const isCapturing = status?.running ?? false;
-  const isMock = status?.mode === 'mock';
+  const hasError = status?.mode === 'error' || !!status?.lastError;
 
   const handleToggleCapture = () => {
     socket.emit('toggle_capture', { start: !isCapturing });
-  };
-
-  const handleToggleMock = () => {
-    socket.emit('toggle_mock', { forceMock: !isMock });
   };
 
   const handleSelectIface = (ifaceName) => {
@@ -195,17 +192,17 @@ export default function Header({
           )}
         </div>
 
-        {/* Mock Mode Pill Button */}
+        {/* Capture Diagnostics / Debug Console Trigger */}
         <button
-          onClick={handleToggleMock}
-          className={`px-3 py-2 rounded-2xl text-xs font-bold active-press transition-all border ${
-            isMock
-              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 shadow-neu-inset-sm dark:shadow-neu-dark-inset-sm'
-              : 'bg-neu-light-surface dark:bg-neu-dark-surface text-slate-600 dark:text-slate-300 shadow-neu-sm dark:shadow-neu-dark-sm border-white/40 dark:border-white/5'
+          onClick={onOpenDebugModal}
+          className={`flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-bold active-press transition-all border ${
+            hasError
+              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/40 shadow-neu-inset-sm dark:shadow-neu-dark-inset-sm'
+              : 'bg-neu-light-surface dark:bg-neu-dark-surface text-slate-600 dark:text-slate-300 shadow-neu-sm dark:shadow-neu-dark-sm border-white/40 dark:border-white/5 hover:text-neu-accent-orange'
           }`}
-          title={status?.lastError || 'Toggle between live Tshark capture and simulated test stream'}
+          title={status?.lastError?.message || 'Open capture diagnostics & debug logs'}
         >
-          {isMock ? '✦ Simulated Mock' : '⚡ Tshark Live'}
+          <span>{hasError ? '⚠️ Capture Error' : '🛠️ Debug'}</span>
         </button>
 
         {/* Recording Trigger */}
