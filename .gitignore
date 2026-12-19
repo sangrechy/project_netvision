@@ -5,6 +5,8 @@ node_modules/
 # Build outputs
 dist/
 **/dist/
+target/
+**/target/
 
 # Packet captures & recordings
 **/recordings/*.json

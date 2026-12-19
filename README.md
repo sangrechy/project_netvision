@@ -77,7 +77,8 @@ npm run dev
 
 | Version | Description | Documentation |
 |---------|-------------|---------------|
-| **[`v2/`](v2/)** | **Current** — Neumorphic Dark/Light UI, decoupled Windows & Linux drivers, app grouping, `This Device` / Hotspot mode, and Capture Debug Console | [`v2/README.md`](v2/README.md) |
+| **[`v3/`](v3/)** | **Portable Native (Rust + `egui`)** — Single standalone executable for Linux & Windows, zero web/Node/`tshark`/Npcap, native `AF_PACKET` & `SIO_RCVALL` raw socket capture | [`v3/README.md`](v3/README.md) |
+| **[`v2/`](v2/)** | **Web Dashboard** — Neumorphic Dark/Light UI, decoupled Windows & Linux drivers, app grouping, `This Device` / Hotspot mode, and Capture Debug Console | [`v2/README.md`](v2/README.md) |
 | **[`v1/`](v1/)** | Legacy — Cyber-terminal / CRT aesthetic dashboard (separate Linux & Windows scripts) | [`v1/README.md`](v1/README.md) |
 
 ---

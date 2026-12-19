@@ -1,0 +1,49 @@
+name: Build NetVision V3 (Linux & Windows Portable)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'v3/**'
+      - '.github/workflows/build-v3.yml'
+    tags:
+      - 'v3*'
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        working-directory: v3
+        run: cargo test
+      - name: Build Linux release binary
+        working-directory: v3
+        run: cargo build --release
+      - name: Package Linux binary
+        run: cp v3/target/release/netvision netvision-linux-x86_64 && chmod +x netvision-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netvision-linux-x86_64
+          path: netvision-linux-x86_64
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        working-directory: v3
+        run: cargo test
+      - name: Build Windows release executable
+        working-directory: v3
+        run: cargo build --release
+      - name: Package Windows executable
+        shell: pwsh
+        run: Copy-Item v3/target/release/netvision.exe netvision-windows-x86_64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netvision-windows-x86_64.exe
+          path: netvision-windows-x86_64.exe
