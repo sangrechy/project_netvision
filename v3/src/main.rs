@@ -3,6 +3,7 @@
 mod capture;
 mod classifier;
 mod dns_cache;
+mod elevate;
 mod models;
 mod parser;
 mod recorder;
@@ -15,6 +16,9 @@ use std::sync::{Arc, Mutex};
 use ui::NetVisionApp;
 
 fn main() -> eframe::Result<()> {
+    // Ask for admin / root on its own (UAC on Windows, polkit on Linux) before any window opens.
+    elevate::ensure_privileges();
+
     let (config, interfaces, local_ips) = auto_detect_network();
     let shared_state = Arc::new(Mutex::new(SharedState::new(config, interfaces, local_ips)));
 

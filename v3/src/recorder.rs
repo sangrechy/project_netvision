@@ -14,10 +14,15 @@ pub struct PacketRecorder {
 
 impl PacketRecorder {
     pub fn new() -> Self {
-        let dir = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("recordings");
+        let dir = std::env::var_os("NETVISION_REC_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join("recordings")
+            });
         let _ = fs::create_dir_all(&dir);
+        give_back_to_user(&dir);
         Self {
             dir,
             writer: None,
@@ -36,6 +41,7 @@ impl PacketRecorder {
         let path = self.dir.join(&filename);
 
         let file = File::create(&path).map_err(|e| format!("Failed to create recording: {}", e))?;
+        give_back_to_user(&path);
         let mut writer = BufWriter::new(file);
         if fmt == "csv" {
             let _ = writeln!(
@@ -147,3 +153,19 @@ impl Drop for PacketRecorder {
         self.stop();
     }
 }
+
+/// When launched through pkexec (root), hand created files back to the real user.
+#[cfg(unix)]
+fn give_back_to_user(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    if let Some((uid, gid)) = crate::elevate::original_owner() {
+        if let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+            unsafe {
+                libc::chown(c_path.as_ptr(), uid, gid);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn give_back_to_user(_path: &std::path::Path) {}

@@ -11,6 +11,7 @@ pub struct ParsedMeta {
 }
 
 /// Parses a raw Layer-2 Ethernet frame (Linux AF_PACKET)
+#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_ethernet_frame(
     frame: &[u8],
     id: u64,
