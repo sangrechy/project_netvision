@@ -460,10 +460,10 @@ impl eframe::App for NetVisionApp {
                 .then(b.total_bytes().cmp(&a.total_bytes()))
         });
 
-        // Stable ordering: newest domain first; existing rows never reshuffle while counters update
+        // Most recently active first
         flows.sort_by(|a, b| {
-            b.first_seen_ms
-                .cmp(&a.first_seen_ms)
+            b.last_seen_ms
+                .cmp(&a.last_seen_ms)
                 .then_with(|| a.device_ip.cmp(&b.device_ip))
                 .then_with(|| a.domain.cmp(&b.domain))
         });

@@ -178,7 +178,8 @@ pub fn parse_ip_packet(
 
     if domain.is_none() {
         if let Some(ref rem) = remote_ip {
-            domain = dns_cache.get(rem);
+            // 1) names learned from sniffed DNS answers, 2) background reverse-DNS (PTR) fallback
+            domain = dns_cache.get(rem).or_else(|| crate::resolver::lookup(rem));
         }
     }
 

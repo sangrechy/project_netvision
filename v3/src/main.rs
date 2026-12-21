@@ -7,6 +7,7 @@ mod elevate;
 mod models;
 mod parser;
 mod recorder;
+mod resolver;
 mod state;
 mod ui;
 
