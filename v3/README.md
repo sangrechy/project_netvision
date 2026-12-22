@@ -1,5 +1,8 @@
 # NetVision V3 — Pure Native Portable Desktop App (Rust + egui)
 
+[![Cargo Test](https://github.com/sangrechy/project_netvision/actions/workflows/cargo-test.yml/badge.svg)](https://github.com/sangrechy/project_netvision/actions/workflows/cargo-test.yml)
+[![Build NetVision V3](https://github.com/sangrechy/project_netvision/actions/workflows/build-v3.yml/badge.svg)](https://github.com/sangrechy/project_netvision/actions/workflows/build-v3.yml)
+
 A 100% standalone, zero-web, zero-Node.js, zero-`tshark`, zero-Npcap native desktop application for **Linux** and **Windows**, compiled into a single portable executable.
 
 ---

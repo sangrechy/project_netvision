@@ -1,5 +1,8 @@
 # 📡 NetVision — Passive Hotspot Traffic Intelligence Dashboard
 
+[![Cargo Test](https://github.com/sangrechy/project_netvision/actions/workflows/cargo-test.yml/badge.svg)](https://github.com/sangrechy/project_netvision/actions/workflows/cargo-test.yml)
+[![Build NetVision V3](https://github.com/sangrechy/project_netvision/actions/workflows/build-v3.yml/badge.svg)](https://github.com/sangrechy/project_netvision/actions/workflows/build-v3.yml)
+
 A real-time, cross-platform network monitoring dashboard built with **Node.js, Express, Socket.IO, React, Tailwind CSS, and `tshark`** — tracking devices connected to your hotspot (or monitoring your local adapter when no hotspot is active), classifying applications and protocols, measuring live bandwidth, and exporting traffic captures through purely passive packet inspection.
 
 ---

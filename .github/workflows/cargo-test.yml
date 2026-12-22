@@ -1,0 +1,40 @@
+name: Cargo Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  cargo-test:
+    name: cargo test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run cargo test
+        working-directory: v3
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --verbose 2>&1 | tee test_output.txt
+
+      - name: Publish test summary
+        if: always()
+        working-directory: v3
+        shell: bash
+        run: |
+          {
+            echo "### Cargo Test (${{ matrix.os }})"
+            echo '```text'
+            grep -E "^(running [0-9]+ test|test .* \.\.\. |test result:)" test_output.txt || tail -n 30 test_output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
