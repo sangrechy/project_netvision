@@ -43,6 +43,16 @@ jobs:
       - name: Package Windows executable
         shell: pwsh
         run: Copy-Item v3/target/release/netvision.exe netvision-windows-x86_64.exe
+      - name: Verify no VCRUNTIME140.dll dependency
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("netvision-windows-x86_64.exe")
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($ascii -match "VCRUNTIME140") {
+            Write-Error "Binary still references VCRUNTIME140.dll!"
+            exit 1
+          }
+          Write-Host "OK: No VCRUNTIME140.dll dependency found (CRT statically linked)."
       - uses: actions/upload-artifact@v4
         with:
           name: netvision-windows-x86_64.exe
